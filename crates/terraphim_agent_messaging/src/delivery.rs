@@ -259,12 +259,12 @@ impl DeliveryManager {
         let now = Utc::now();
 
         for (message_id, record) in records.iter() {
-            if self.should_retry(record, now) {
-                if let Some(envelope) = pending.get(message_id) {
-                    let mut retry_envelope = envelope.clone();
-                    retry_envelope.attempts = record.attempts;
-                    candidates.push(retry_envelope);
-                }
+            if self.should_retry(record, now)
+                && let Some(envelope) = pending.get(message_id)
+            {
+                let mut retry_envelope = envelope.clone();
+                retry_envelope.attempts = record.attempts;
+                candidates.push(retry_envelope);
             }
         }
 

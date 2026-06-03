@@ -604,14 +604,12 @@ Please provide a completely new response that addresses the original request whi
         let response_lower = response.to_lowercase();
 
         for pattern in &patterns {
-            if let Ok(regex) = regex::Regex::new(pattern) {
-                if let Some(captures) = regex.captures(&response_lower) {
-                    if let Some(score_str) = captures.get(1) {
-                        if let Ok(score) = score_str.as_str().parse::<f64>() {
-                            return if score > 1.0 { score / 10.0 } else { score }.clamp(0.0, 1.0);
-                        }
-                    }
-                }
+            if let Ok(regex) = regex::Regex::new(pattern)
+                && let Some(captures) = regex.captures(&response_lower)
+                && let Some(score_str) = captures.get(1)
+                && let Ok(score) = score_str.as_str().parse::<f64>()
+            {
+                return if score > 1.0 { score / 10.0 } else { score }.clamp(0.0, 1.0);
             }
         }
 

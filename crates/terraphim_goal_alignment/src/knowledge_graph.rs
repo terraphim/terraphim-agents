@@ -315,10 +315,10 @@ impl KnowledgeGraphGoalAnalyzer {
 
             // Check for conflicts with other goals
             for other_goal in &analysis.goals {
-                if goal.goal_id != other_goal.goal_id {
-                    if let Some(conflict) = self.detect_goal_conflict(goal, other_goal).await? {
-                        conflicts.push(conflict);
-                    }
+                if goal.goal_id != other_goal.goal_id
+                    && let Some(conflict) = self.detect_goal_conflict(goal, other_goal).await?
+                {
+                    conflicts.push(conflict);
                 }
             }
 
@@ -394,10 +394,10 @@ impl KnowledgeGraphGoalAnalyzer {
         let cache_key = format!("concepts_{}", goal.goal_id);
         {
             let cache = self.analysis_cache.read().await;
-            if let Some(cached_result) = cache.get(&cache_key) {
-                if cached_result.expires_at > chrono::Utc::now() {
-                    return Ok(cached_result.concepts.clone());
-                }
+            if let Some(cached_result) = cache.get(&cache_key)
+                && cached_result.expires_at > chrono::Utc::now()
+            {
+                return Ok(cached_result.concepts.clone());
             }
         }
 

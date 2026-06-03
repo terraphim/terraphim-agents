@@ -89,6 +89,9 @@ pub struct AgentPermit {
     running: Arc<Mutex<RunningCounts>>,
 }
 
+// The `*Driven` suffix is the meaningful, descriptive part of each mode name
+// (time/issue/mention), so the shared suffix is intentional, not noise.
+#[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Copy)]
 enum AgentMode {
     TimeDriven,

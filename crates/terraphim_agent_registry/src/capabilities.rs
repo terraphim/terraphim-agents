@@ -203,10 +203,10 @@ impl CapabilityRegistry {
 
         // Score each candidate
         for capability in candidates {
-            if let Ok(capability_match) = self.score_capability_match(capability, query) {
-                if capability_match.match_score > 0.0 {
-                    matches.push(capability_match);
-                }
+            if let Ok(capability_match) = self.score_capability_match(capability, query)
+                && capability_match.match_score > 0.0
+            {
+                matches.push(capability_match);
             }
         }
 
@@ -321,10 +321,10 @@ impl CapabilityRegistry {
     /// Calculate similarity between two capabilities
     fn calculate_capability_similarity(&self, cap1: &str, cap2: &str) -> f64 {
         // Check compatibility matrix first
-        if let Some(cap1_compat) = self.compatibility.get(cap1) {
-            if let Some(similarity) = cap1_compat.get(cap2) {
-                return *similarity;
-            }
+        if let Some(cap1_compat) = self.compatibility.get(cap1)
+            && let Some(similarity) = cap1_compat.get(cap2)
+        {
+            return *similarity;
         }
 
         // Fallback to string similarity
@@ -436,14 +436,12 @@ impl CapabilityRegistry {
                     // Check compatibility matrix
                     if let Some(compatible_types) =
                         requirements.compatibility_matrix.get(required_input)
-                    {
-                        if capability
+                        && capability
                             .input_types
                             .iter()
                             .any(|input| compatible_types.contains(input))
-                        {
-                            matching_inputs += 1;
-                        }
+                    {
+                        matching_inputs += 1;
                     }
                 }
             }
@@ -460,14 +458,12 @@ impl CapabilityRegistry {
                     // Check compatibility matrix
                     if let Some(compatible_types) =
                         requirements.compatibility_matrix.get(required_output)
-                    {
-                        if capability
+                        && capability
                             .output_types
                             .iter()
                             .any(|output| compatible_types.contains(output))
-                        {
-                            matching_outputs += 1;
-                        }
+                    {
+                        matching_outputs += 1;
                     }
                 }
             }

@@ -471,10 +471,10 @@ impl KnowledgeGraphIntegration {
         let cache_key = format!("connectivity_{}", terms.join("_"));
         {
             let cache = self.query_cache.read().await;
-            if let Some(cached_result) = cache.get(&cache_key) {
-                if cached_result.expires_at > chrono::Utc::now() {
-                    return Ok(cached_result.connectivity.clone());
-                }
+            if let Some(cached_result) = cache.get(&cache_key)
+                && cached_result.expires_at > chrono::Utc::now()
+            {
+                return Ok(cached_result.connectivity.clone());
             }
         }
 
@@ -679,21 +679,19 @@ impl KnowledgeGraphIntegration {
         let mut score = agent.get_success_rate();
 
         // Apply minimum success rate filter
-        if let Some(min_success_rate) = query.min_success_rate {
-            if score < min_success_rate {
-                score *= 0.5; // Penalize agents below minimum
-            }
+        if let Some(min_success_rate) = query.min_success_rate
+            && score < min_success_rate
+        {
+            score *= 0.5; // Penalize agents below minimum
         }
 
         // Consider resource usage if specified
-        if let Some(max_resource_usage) = &query.max_resource_usage {
-            if let Some((_, latest_usage)) = agent.statistics.resource_history.last() {
-                if latest_usage.memory_mb > max_resource_usage.memory_mb
-                    || latest_usage.cpu_percent > max_resource_usage.cpu_percent
-                {
-                    score *= 0.7; // Penalize high resource usage
-                }
-            }
+        if let Some(max_resource_usage) = &query.max_resource_usage
+            && let Some((_, latest_usage)) = agent.statistics.resource_history.last()
+            && (latest_usage.memory_mb > max_resource_usage.memory_mb
+                || latest_usage.cpu_percent > max_resource_usage.cpu_percent)
+        {
+            score *= 0.7; // Penalize high resource usage
         }
 
         Ok(score)

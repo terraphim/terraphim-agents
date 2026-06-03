@@ -785,18 +785,18 @@ impl SupervisionOrchestration for SupervisionTreeOrchestrator {
         // Check agent health
         let supervisor = self.root_supervisor.read().await;
         for agent_id in workflow.agent_assignments.values() {
-            if let Some(agent_info) = supervisor.get_child(agent_id).await {
-                if matches!(
+            if let Some(agent_info) = supervisor.get_child(agent_id).await
+                && matches!(
                     agent_info.status,
                     AgentStatus::Failed(_) | AgentStatus::Stopped
-                ) {
-                    let _ = self.system_tx.send(SupervisionMessage::AgentFailed {
-                        agent_id: agent_id.clone(),
-                        workflow_id: workflow_id.to_string(),
-                        reason: ExitReason::Error("Health check failed".to_string()),
-                    });
-                    return Ok(false);
-                }
+                )
+            {
+                let _ = self.system_tx.send(SupervisionMessage::AgentFailed {
+                    agent_id: agent_id.clone(),
+                    workflow_id: workflow_id.to_string(),
+                    reason: ExitReason::Error("Health check failed".to_string()),
+                });
+                return Ok(false);
             }
         }
 
@@ -1120,6 +1120,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore] // Requires supervision system setup (persistence/KG); same as test_supervised_workflow_start. #1910
     async fn test_supervision_orchestrator_creation() {
         let config = SupervisionOrchestrationConfig::default();
         let orchestrator = SupervisionTreeOrchestrator::new(config).await;

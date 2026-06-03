@@ -277,23 +277,22 @@ impl TerraphimKnowledgeGraph {
                         // Query role graph for concept context
                         if let Ok(query_results) =
                             self.role_graph.query_graph(&concept, None, Some(3))
+                            && !query_results.is_empty()
                         {
-                            if !query_results.is_empty() {
-                                // Extract domain information from role graph results
-                                for (doc_id, document) in query_results.iter().take(2) {
-                                    // Extract domains from document tags
-                                    if !document.tags.is_empty() {
-                                        domains.extend(document.tags.clone());
-                                    }
-                                    metadata.insert(
-                                        "source_documents".to_string(),
-                                        serde_json::Value::String(doc_id.clone()),
-                                    );
-                                    metadata.insert(
-                                        "document_rank".to_string(),
-                                        serde_json::Value::String(document.rank.to_string()),
-                                    );
+                            // Extract domain information from role graph results
+                            for (doc_id, document) in query_results.iter().take(2) {
+                                // Extract domains from document tags
+                                if !document.tags.is_empty() {
+                                    domains.extend(document.tags.clone());
                                 }
+                                metadata.insert(
+                                    "source_documents".to_string(),
+                                    serde_json::Value::String(doc_id.clone()),
+                                );
+                                metadata.insert(
+                                    "document_rank".to_string(),
+                                    serde_json::Value::String(document.rank.to_string()),
+                                );
                             }
                         }
 

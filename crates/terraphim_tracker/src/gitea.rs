@@ -429,15 +429,15 @@ impl GiteaTracker {
         }
         let issue: GiteaIssue = response.json().await?;
 
-        if !labels.is_empty() {
-            if let Err(e) = self.set_issue_labels(issue.number, labels).await {
-                tracing::warn!(
-                    issue_number = issue.number,
-                    labels = ?labels,
-                    error = %e,
-                    "failed to set labels on newly created issue"
-                );
-            }
+        if !labels.is_empty()
+            && let Err(e) = self.set_issue_labels(issue.number, labels).await
+        {
+            tracing::warn!(
+                issue_number = issue.number,
+                labels = ?labels,
+                error = %e,
+                "failed to set labels on newly created issue"
+            );
         }
 
         Ok(issue)

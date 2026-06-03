@@ -88,10 +88,10 @@ impl PagerankClient {
     /// Merge PageRank scores into issues.
     pub fn merge_scores(issues: &mut [crate::Issue], scores: &[PagerankScore]) {
         for issue in issues.iter_mut() {
-            if let Ok(id) = issue.id.parse::<i64>() {
-                if let Some(score) = scores.iter().find(|s| s.id == id) {
-                    issue.pagerank_score = Some(score.page_rank);
-                }
+            if let Ok(id) = issue.id.parse::<i64>()
+                && let Some(score) = scores.iter().find(|s| s.id == id)
+            {
+                issue.pagerank_score = Some(score.page_rank);
             }
         }
     }

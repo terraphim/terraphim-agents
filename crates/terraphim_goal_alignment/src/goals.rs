@@ -534,10 +534,10 @@ impl GoalHierarchy {
         }
 
         // Remove from parent-child relationships
-        if let Some(parent_id) = self.child_parent.remove(goal_id) {
-            if let Some(children) = self.parent_child.get_mut(&parent_id) {
-                children.retain(|id| id != goal_id);
-            }
+        if let Some(parent_id) = self.child_parent.remove(goal_id)
+            && let Some(children) = self.parent_child.get_mut(&parent_id)
+        {
+            children.retain(|id| id != goal_id);
         }
 
         // Remove children relationships
@@ -628,10 +628,10 @@ impl GoalHierarchy {
         let mut rec_stack = HashSet::new();
 
         for goal_id in self.goals.keys() {
-            if !visited.contains(goal_id) {
-                if let Some(cycle) = self.dfs_cycle_check(goal_id, &mut visited, &mut rec_stack) {
-                    return Some(cycle);
-                }
+            if !visited.contains(goal_id)
+                && let Some(cycle) = self.dfs_cycle_check(goal_id, &mut visited, &mut rec_stack)
+            {
+                return Some(cycle);
             }
         }
 

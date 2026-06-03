@@ -149,10 +149,10 @@ impl DiscoveryAlgorithmImpl for ExactMatchAlgorithm {
             }
 
             // Apply minimum success rate filter
-            if let Some(min_success_rate) = query.min_success_rate {
-                if agent.get_success_rate() < min_success_rate {
-                    continue;
-                }
+            if let Some(min_success_rate) = query.min_success_rate
+                && agent.get_success_rate() < min_success_rate
+            {
+                continue;
             }
 
             // Only include agents with some match

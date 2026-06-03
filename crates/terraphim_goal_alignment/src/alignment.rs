@@ -579,13 +579,13 @@ impl KnowledgeGraphGoalAligner {
         for (parent_id, children) in &hierarchy.parent_child {
             if let Some(parent_goal) = hierarchy.goals.get(parent_id) {
                 for child_id in children {
-                    if let Some(child_goal) = hierarchy.goals.get(child_id) {
-                        if !parent_goal.level.can_contain(&child_goal.level) {
-                            issues.push(format!(
-                                "Invalid hierarchy: {:?} goal '{}' cannot contain {:?} goal '{}'",
-                                parent_goal.level, parent_id, child_goal.level, child_id
-                            ));
-                        }
+                    if let Some(child_goal) = hierarchy.goals.get(child_id)
+                        && !parent_goal.level.can_contain(&child_goal.level)
+                    {
+                        issues.push(format!(
+                            "Invalid hierarchy: {:?} goal '{}' cannot contain {:?} goal '{}'",
+                            parent_goal.level, parent_id, child_goal.level, child_id
+                        ));
                     }
                 }
             }

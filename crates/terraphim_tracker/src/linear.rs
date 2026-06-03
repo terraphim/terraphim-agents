@@ -92,19 +92,18 @@ impl LinearTracker {
         })?;
 
         // Check for GraphQL errors
-        if let Some(errors) = json.get("errors") {
-            if let Some(arr) = errors.as_array() {
-                if !arr.is_empty() {
-                    let messages: Vec<String> = arr
-                        .iter()
-                        .filter_map(|e| e.get("message").and_then(|m| m.as_str()))
-                        .map(String::from)
-                        .collect();
-                    return Err(TrackerError::GraphQLError {
-                        message: messages.join("; "),
-                    });
-                }
-            }
+        if let Some(errors) = json.get("errors")
+            && let Some(arr) = errors.as_array()
+            && !arr.is_empty()
+        {
+            let messages: Vec<String> = arr
+                .iter()
+                .filter_map(|e| e.get("message").and_then(|m| m.as_str()))
+                .map(String::from)
+                .collect();
+            return Err(TrackerError::GraphQLError {
+                message: messages.join("; "),
+            });
         }
 
         json.get("data").cloned().ok_or_else(|| TrackerError::Api {

@@ -277,17 +277,15 @@ impl TasksState {
         }
 
         // Try in_progress
-        if !found {
-            if let Some(pos) = self.in_progress.iter().position(|t| t.id == *task_id) {
-                let task = self.in_progress.remove(pos);
-                let cancelled_task = CancelledTask {
-                    original_task: task,
-                    cancelled_at: Utc::now(),
-                    reason: reason.clone(),
-                };
-                self.cancelled.push(cancelled_task);
-                found = true;
-            }
+        if !found && let Some(pos) = self.in_progress.iter().position(|t| t.id == *task_id) {
+            let task = self.in_progress.remove(pos);
+            let cancelled_task = CancelledTask {
+                original_task: task,
+                cancelled_at: Utc::now(),
+                reason: reason.clone(),
+            };
+            self.cancelled.push(cancelled_task);
+            found = true;
         }
 
         if found {

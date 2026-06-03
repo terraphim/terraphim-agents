@@ -170,32 +170,28 @@ impl ResourceConflictDetector {
                 if let (Some(resource_type1), Some(resource_type2)) = (
                     constraint1.parameters.get("resource_type"),
                     constraint2.parameters.get("resource_type"),
-                ) {
-                    if resource_type1 == resource_type2 {
-                        // Same resource type - check for conflicts
-                        if let (Some(amount1), Some(amount2)) = (
-                            constraint1
-                                .parameters
-                                .get("amount")
-                                .and_then(|v| v.as_f64()),
-                            constraint2
-                                .parameters
-                                .get("amount")
-                                .and_then(|v| v.as_f64()),
-                        ) {
-                            if let Some(total_available) = constraint1
-                                .parameters
-                                .get("total_available")
-                                .and_then(|v| v.as_f64())
-                            {
-                                if amount1 + amount2 > total_available {
-                                    conflicts.push(format!(
-                                        "Resource {} over-allocated: {} + {} > {}",
-                                        resource_type1, amount1, amount2, total_available
-                                    ));
-                                }
-                            }
-                        }
+                ) && resource_type1 == resource_type2
+                {
+                    // Same resource type - check for conflicts
+                    if let (Some(amount1), Some(amount2)) = (
+                        constraint1
+                            .parameters
+                            .get("amount")
+                            .and_then(|v| v.as_f64()),
+                        constraint2
+                            .parameters
+                            .get("amount")
+                            .and_then(|v| v.as_f64()),
+                    ) && let Some(total_available) = constraint1
+                        .parameters
+                        .get("total_available")
+                        .and_then(|v| v.as_f64())
+                        && amount1 + amount2 > total_available
+                    {
+                        conflicts.push(format!(
+                            "Resource {} over-allocated: {} + {} > {}",
+                            resource_type1, amount1, amount2, total_available
+                        ));
                     }
                 }
             }
@@ -291,10 +287,9 @@ impl TemporalConflictDetector {
                 .parameters
                 .get("deadline")
                 .and_then(|v| v.as_str()),
-        ) {
-            if deadline1 == deadline2 {
-                return Ok(Some(format!("Goals have same deadline: {}", deadline1)));
-            }
+        ) && deadline1 == deadline2
+        {
+            return Ok(Some(format!("Goals have same deadline: {}", deadline1)));
         }
 
         Ok(None)
