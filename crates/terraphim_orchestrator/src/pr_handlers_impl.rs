@@ -309,7 +309,7 @@ impl AgentOrchestrator {
             .unwrap_or(0);
 
         self.active_agents.insert(
-            def.name.clone(),
+            agent_key(&def),
             ManagedAgent {
                 definition: def.clone(),
                 handle,
@@ -367,7 +367,13 @@ impl AgentOrchestrator {
         let project = req.project.clone();
         let head_sha = req.head_sha.clone();
 
-        if self.active_agents.contains_key("build-runner") {
+        // Dedup is per-project: the same `build-runner` name may be active
+        // for a different project concurrently in a polyrepo fleet, so we key
+        // the check on `(project, "build-runner")` rather than the bare name.
+        if self
+            .active_agents
+            .contains_key(&(project.clone(), "build-runner".to_string()))
+        {
             info!(
                 pr_number,
                 project = %project,
@@ -512,7 +518,7 @@ impl AgentOrchestrator {
             .unwrap_or(0);
 
         self.active_agents.insert(
-            def.name.clone(),
+            agent_key(&def),
             ManagedAgent {
                 definition: def.clone(),
                 handle,
@@ -709,7 +715,13 @@ impl AgentOrchestrator {
             return Ok(());
         }
 
-        if self.active_agents.contains_key("build-runner") {
+        // Dedup is per-project: the same `build-runner` name may be active
+        // for a different project concurrently in a polyrepo fleet, so we key
+        // the check on `(project, "build-runner")` rather than the bare name.
+        if self
+            .active_agents
+            .contains_key(&(project.clone(), "build-runner".to_string()))
+        {
             info!(
                 project = %project,
                 after_sha = %after_sha,
@@ -835,7 +847,7 @@ impl AgentOrchestrator {
             .unwrap_or(0);
 
         self.active_agents.insert(
-            def.name.clone(),
+            agent_key(&def),
             ManagedAgent {
                 definition: def.clone(),
                 handle,

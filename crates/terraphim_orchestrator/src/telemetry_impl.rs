@@ -14,11 +14,15 @@ impl AgentOrchestrator {
     pub(crate) fn drain_output_events(
         &mut self,
     ) -> Vec<(String, control_plane::telemetry::CompletionEvent)> {
-        let mut events: Vec<(String, OutputEvent)> = Vec::new();
-        for (name, managed) in &mut self.active_agents {
+        // Carry the (project, name) key so map lookups below resolve the
+        // right agent even when the same agent name is active across
+        // multiple projects.
+        let mut events: Vec<((String, String), OutputEvent)> = Vec::new();
+        for (key, managed) in &mut self.active_agents {
+            let name = &key.1;
             loop {
                 match managed.output_rx.try_recv() {
-                    Ok(event) => events.push((name.clone(), event)),
+                    Ok(event) => events.push((key.clone(), event)),
                     Err(broadcast::error::TryRecvError::Empty) => break,
                     Err(broadcast::error::TryRecvError::Lagged(n)) => {
                         warn!(agent = %name, skipped = n, "output events lagged");
@@ -32,14 +36,15 @@ impl AgentOrchestrator {
         let mut completion_events: Vec<(String, control_plane::telemetry::CompletionEvent)> =
             Vec::new();
 
-        for (name, event) in &events {
+        for (key, event) in &events {
+            let name = &key.1;
             self.nightwatch.observe(name, event);
 
             // Feed output to evolution system if enabled.
             if self.evolution_manager.is_enabled() {
                 let is_evo = self
                     .active_agents
-                    .get(name)
+                    .get(key)
                     .map(|m| m.definition.evolution_enabled)
                     .unwrap_or(false);
                 if is_evo {
@@ -63,7 +68,7 @@ impl AgentOrchestrator {
                 OutputEvent::Stdout { line, .. } => {
                     let (cli_tool, session_id, model) = self
                         .active_agents
-                        .get(name)
+                        .get(key)
                         .map(|m| {
                             (
                                 m.definition.cli_tool.clone(),
@@ -85,7 +90,7 @@ impl AgentOrchestrator {
                 OutputEvent::Stderr { line, .. } => {
                     let (session_id, model) = self
                         .active_agents
-                        .get(name)
+                        .get(key)
                         .map(|m| {
                             (
                                 m.session_id.clone(),
@@ -112,15 +117,15 @@ impl AgentOrchestrator {
                 };
                 let layer = self
                     .active_agents
-                    .get(name)
+                    .get(key)
                     .map(|m| format!("{:?}", m.definition.layer))
                     .unwrap_or_default();
                 let project_id = self
                     .active_agents
-                    .get(name)
+                    .get(key)
                     .and_then(|m| m.definition.project.clone())
                     .unwrap_or_else(|| crate::dispatcher::LEGACY_PROJECT_ID.to_string());
-                let model = self.active_agents.get(name).and_then(|m| {
+                let model = self.active_agents.get(key).and_then(|m| {
                     m.routed_model
                         .clone()
                         .or_else(|| m.definition.model.clone())

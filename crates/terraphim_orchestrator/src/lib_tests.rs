@@ -11,6 +11,11 @@ fn legacy_key(name: &str) -> (String, String) {
     )
 }
 
+/// Build an `active_agents` key for a project-scoped test agent.
+fn project_key(project: &str, name: &str) -> (String, String) {
+    (project.to_string(), name.to_string())
+}
+
 fn test_config() -> OrchestratorConfig {
     OrchestratorConfig {
         working_dir: std::path::PathBuf::from("/tmp/test-orchestrator"),
@@ -239,7 +244,7 @@ async fn test_handle_direct_dispatch_spawns_agent_without_mentions() {
     orch.handle_direct_dispatch(dispatch).await;
 
     assert!(
-        orch.active_agents.contains_key("echo-agent"),
+        orch.active_agents.contains_key(&legacy_key("echo-agent")),
         "direct dispatch must spawn agent even without mentions config; active_agents: {:?}",
         orch.active_agents.keys().collect::<Vec<_>>()
     );
@@ -293,7 +298,9 @@ async fn test_handle_direct_dispatch_rejects_disabled_agent() {
     orch.handle_direct_dispatch(dispatch).await;
 
     assert!(
-        !orch.active_agents.contains_key("disabled-agent"),
+        !orch
+            .active_agents
+            .contains_key(&legacy_key("disabled-agent")),
         "direct dispatch must not spawn disabled agent; active_agents: {:?}",
         orch.active_agents.keys().collect::<Vec<_>>()
     );
@@ -606,7 +613,7 @@ async fn test_reconcile_detects_agent_exit() {
     // Spawn the echo agent (exits immediately)
     let def = orch.config.agents[0].clone();
     orch.spawn_agent(&def).await.unwrap();
-    assert!(orch.active_agents.contains_key("echo-safety"));
+    assert!(orch.active_agents.contains_key(&legacy_key("echo-safety")));
 
     // Give echo time to exit
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -616,7 +623,7 @@ async fn test_reconcile_detects_agent_exit() {
 
     // Agent should be removed from active_agents
     assert!(
-        !orch.active_agents.contains_key("echo-safety"),
+        !orch.active_agents.contains_key(&legacy_key("echo-safety")),
         "exited agent should be removed from active_agents"
     );
 
@@ -641,12 +648,12 @@ async fn test_safety_agent_restarts_after_cooldown() {
     orch.spawn_agent(&def).await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     orch.poll_agent_exits().await;
-    assert!(!orch.active_agents.contains_key("echo-safety"));
+    assert!(!orch.active_agents.contains_key(&legacy_key("echo-safety")));
 
     // Restart pending (cooldown is 0, so immediate)
     orch.restart_pending_safety_agents().await;
     assert!(
-        orch.active_agents.contains_key("echo-safety"),
+        orch.active_agents.contains_key(&legacy_key("echo-safety")),
         "safety agent should be restarted after cooldown"
     );
 }
@@ -692,12 +699,12 @@ async fn test_core_agent_no_auto_restart() {
     orch.spawn_agent(&def).await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     orch.poll_agent_exits().await;
-    assert!(!orch.active_agents.contains_key("echo-core"));
+    assert!(!orch.active_agents.contains_key(&legacy_key("echo-core")));
 
     // Restart pending should NOT restart a Core agent
     orch.restart_pending_safety_agents().await;
     assert!(
-        !orch.active_agents.contains_key("echo-core"),
+        !orch.active_agents.contains_key(&legacy_key("echo-core")),
         "core agent should not auto-restart"
     );
 }
@@ -718,7 +725,7 @@ async fn test_max_restart_count_respected() {
         tokio::time::sleep(Duration::from_millis(100)).await;
         orch.poll_agent_exits().await;
         assert!(
-            !orch.active_agents.contains_key("echo-safety"),
+            !orch.active_agents.contains_key(&legacy_key("echo-safety")),
             "agent should have exited on cycle {}",
             i
         );
@@ -728,7 +735,7 @@ async fn test_max_restart_count_respected() {
     // restart_pending should NOT restart (count > max)
     orch.restart_pending_safety_agents().await;
     assert!(
-        !orch.active_agents.contains_key("echo-safety"),
+        !orch.active_agents.contains_key(&legacy_key("echo-safety")),
         "agent should not restart after exceeding max_restart_count"
     );
     assert_eq!(
@@ -787,7 +794,7 @@ async fn test_successful_exit_does_not_increment_restart_count() {
     );
     orch.restart_pending_safety_agents().await;
     assert!(
-        orch.active_agents.contains_key("echo-safety"),
+        orch.active_agents.contains_key(&legacy_key("echo-safety")),
         "agent with only successful exits should always be restartable"
     );
 }
@@ -838,7 +845,7 @@ async fn test_reconcile_tick_full_cycle() {
     // After tick: echo exited, so it was detected and marked for restart.
     // With 0 cooldown, it should have been restarted in the same tick.
     assert!(
-        orch.active_agents.contains_key("echo-safety"),
+        orch.active_agents.contains_key(&legacy_key("echo-safety")),
         "safety agent should be restarted by reconcile_tick"
     );
     // echo exits with code 0, so restart_count stays at 0
@@ -932,7 +939,9 @@ sfia_skills = [{ code = "TEST", name = "Testing", level = 4, description = "Desi
     assert!(result.is_ok());
 
     // The agent should be active
-    assert!(orch.active_agents.contains_key("persona-agent"));
+    assert!(orch
+        .active_agents
+        .contains_key(&legacy_key("persona-agent")));
 }
 
 /// Test that spawn_agent uses bare task when persona is None
@@ -948,7 +957,7 @@ async fn test_spawn_agent_without_persona_uses_bare_task() {
     let result = orch.spawn_agent(&def).await;
     assert!(result.is_ok());
 
-    assert!(orch.active_agents.contains_key("echo-safety"));
+    assert!(orch.active_agents.contains_key(&legacy_key("echo-safety")));
 }
 
 /// Test graceful degradation when persona not found in registry
@@ -1002,7 +1011,9 @@ async fn test_spawn_agent_persona_not_found_graceful() {
         result.is_ok(),
         "spawn should succeed with fallback to bare task"
     );
-    assert!(orch.active_agents.contains_key("unknown-persona-agent"));
+    assert!(orch
+        .active_agents
+        .contains_key(&legacy_key("unknown-persona-agent")));
 }
 
 // ==================== Agent Name Validation Tests ====================
@@ -1330,14 +1341,14 @@ async fn test_wall_clock_timeout_kills_agent() {
     let mut orch = AgentOrchestrator::new(config).unwrap();
     let def = orch.config.agents[0].clone();
     orch.spawn_agent(&def).await.unwrap();
-    assert!(orch.active_agents.contains_key("timeout-test"));
+    assert!(orch.active_agents.contains_key(&legacy_key("timeout-test")));
 
     // Wait for the timeout to elapse
     tokio::time::sleep(Duration::from_secs(2)).await;
 
     // Poll should detect timeout and kill
     orch.poll_agent_exits().await;
-    assert!(!orch.active_agents.contains_key("timeout-test"));
+    assert!(!orch.active_agents.contains_key(&legacy_key("timeout-test")));
 }
 
 // =========================================================================
@@ -1518,7 +1529,7 @@ async fn test_spawn_agent_skips_when_budget_exhausted() {
     assert!(result.is_ok(), "spawn returned error: {:?}", result);
     // Agent must NOT have been added to active_agents.
     assert!(
-        !orch.active_agents.contains_key("broke-agent"),
+        !orch.active_agents.contains_key(&legacy_key("broke-agent")),
         "exhausted agent should not have been spawned"
     );
 }
@@ -1544,7 +1555,9 @@ async fn test_spawn_agent_runs_when_budget_uncapped() {
     let def = orch.config.agents[0].clone();
     let result = orch.spawn_agent(&def).await;
     assert!(result.is_ok(), "spawn errored: {:?}", result);
-    assert!(orch.active_agents.contains_key("subscription-agent"));
+    assert!(orch
+        .active_agents
+        .contains_key(&legacy_key("subscription-agent")));
 }
 
 /// Helper: build a minimal config with a project-scoped `pr-reviewer`
@@ -1670,7 +1683,7 @@ async fn reviewpr_dispatch_routes_via_routing_engine() {
 
     let managed = orch
         .active_agents
-        .get("pr-reviewer")
+        .get(&project_key("alpha", "pr-reviewer"))
         .expect("pr-reviewer must be registered in active_agents after routing");
     assert!(
         !managed.session_id.is_empty(),
@@ -1790,7 +1803,9 @@ async fn reviewpr_dispatch_rejects_banned_provider() {
     orch.handle_review_pr(review_pr_task()).await.unwrap();
 
     assert!(
-        !orch.active_agents.contains_key("pr-reviewer"),
+        !orch
+            .active_agents
+            .contains_key(&project_key("alpha", "pr-reviewer")),
         "banned provider must short-circuit before spawn"
     );
 }
@@ -1819,7 +1834,9 @@ async fn reviewpr_dispatch_sets_env_vars() {
     let mut orch = AgentOrchestrator::new(config).unwrap();
 
     orch.handle_review_pr(review_pr_task()).await.unwrap();
-    assert!(orch.active_agents.contains_key("pr-reviewer"));
+    assert!(orch
+        .active_agents
+        .contains_key(&project_key("alpha", "pr-reviewer")));
 
     // Poll for the script to exit and for the child process reaper to
     // drop it out of active_agents, then read the env dump it wrote.
@@ -1932,13 +1949,98 @@ async fn handle_review_pr_spawns_both_build_runner_and_pr_reviewer() {
     orch.handle_review_pr(review_pr_task()).await.unwrap();
 
     assert!(
-        orch.active_agents.contains_key("pr-reviewer"),
+        orch.active_agents
+            .contains_key(&project_key("alpha", "pr-reviewer")),
         "pr-reviewer must be spawned; active_agents: {:?}",
         orch.active_agents.keys().collect::<Vec<_>>()
     );
     assert!(
-        orch.active_agents.contains_key("build-runner"),
+        orch.active_agents
+            .contains_key(&project_key("alpha", "build-runner")),
         "build-runner must be spawned; active_agents: {:?}",
+        orch.active_agents.keys().collect::<Vec<_>>()
+    );
+}
+
+/// Regression for Gitea #2075: in a polyrepo fleet two projects can each
+/// own an agent called `build-runner`. When pushes/PRs land on both
+/// projects, the second `build-runner` dispatch was previously dropped
+/// because `active_agents` was keyed by the bare agent name, so the
+/// per-project dedup check (`contains_key("build-runner")`) collided.
+///
+/// With `active_agents` keyed by `(project, name)` both build-runners must
+/// be active simultaneously. We drive the real handler path
+/// (`handle_review_pr`) once per project and assert both
+/// `("alpha", "build-runner")` and `("beta", "build-runner")` are present.
+#[tokio::test]
+async fn handle_review_pr_build_runner_does_not_collide_across_projects() {
+    // Start from the alpha fanout config, then register a second project
+    // `beta` with its own `build-runner` agent and dispatch entry.
+    let (mut config, _tmp) = review_pr_config_with_fanout("echo");
+
+    // Clone the alpha build-runner definition into project beta.
+    let mut beta_build_runner = config
+        .agents
+        .iter()
+        .find(|a| a.name == "build-runner" && a.project.as_deref() == Some("alpha"))
+        .expect("alpha build-runner must exist in fanout config")
+        .clone();
+    beta_build_runner.project = Some("beta".to_string());
+    config.agents.push(beta_build_runner);
+
+    // Register the beta project so the dispatch path resolves it.
+    let beta_working_dir = config.working_dir.clone();
+    config.projects.push(crate::config::Project {
+        id: "beta".to_string(),
+        working_dir: beta_working_dir,
+        schedule_offset_minutes: 0,
+        gitea: None,
+        mentions: None,
+        workflow: None,
+        #[cfg(feature = "quickwit")]
+        quickwit: None,
+        max_concurrent_agents: None,
+        max_concurrent_mention_agents: None,
+    });
+
+    // beta dispatches a build-runner on PR open, mirroring alpha.
+    config.pr_dispatch_per_project.insert(
+        "beta".to_string(),
+        crate::config::PrDispatchConfig {
+            agents_on_pr_open: vec![crate::config::PrDispatchEntry {
+                name: "build-runner".to_string(),
+                context: "adf/build".to_string(),
+            }],
+        },
+    );
+
+    let mut orch = AgentOrchestrator::new(config).unwrap();
+
+    // Dispatch the alpha PR first, then the beta PR via the same handler.
+    orch.handle_review_pr(review_pr_task()).await.unwrap();
+    orch.handle_review_pr(dispatcher::DispatchTask::ReviewPr {
+        pr_number: 642,
+        project: "beta".to_string(),
+        head_sha: "feedface5678".to_string(),
+        author_login: "claude-code".to_string(),
+        title: "fix(beta): concurrent build".to_string(),
+        diff_loc: 17,
+    })
+    .await
+    .unwrap();
+
+    // The collision fix: both per-project build-runners are active at once.
+    assert!(
+        orch.active_agents
+            .contains_key(&project_key("alpha", "build-runner")),
+        "alpha build-runner must be active; active_agents: {:?}",
+        orch.active_agents.keys().collect::<Vec<_>>()
+    );
+    assert!(
+        orch.active_agents
+            .contains_key(&project_key("beta", "build-runner")),
+        "beta build-runner must NOT be dropped as a concurrent-dispatch \
+         duplicate; active_agents: {:?}",
         orch.active_agents.keys().collect::<Vec<_>>()
     );
 }
@@ -2056,11 +2158,14 @@ async fn handle_review_pr_skips_missing_agents() {
     orch.handle_review_pr(review_pr_task()).await.unwrap();
 
     assert!(
-        orch.active_agents.contains_key("pr-reviewer"),
+        orch.active_agents
+            .contains_key(&project_key("alpha", "pr-reviewer")),
         "pr-reviewer must still spawn even when build-runner is missing"
     );
     assert!(
-        !orch.active_agents.contains_key("build-runner"),
+        !orch
+            .active_agents
+            .contains_key(&project_key("alpha", "build-runner")),
         "build-runner must not be spawned when not configured"
     );
 }
@@ -2266,7 +2371,9 @@ async fn handle_review_pr_skipped_agent_does_not_post_pending() {
         "skipped build-runner must NOT post adf/build pending; got: {contexts:?}"
     );
     assert!(
-        !orch.active_agents.contains_key("build-runner"),
+        !orch
+            .active_agents
+            .contains_key(&project_key("alpha", "build-runner")),
         "build-runner must not be in active_agents when subscription gate rejects"
     );
 }
@@ -2348,7 +2455,8 @@ async fn handle_review_pr_spawns_pr_spec_validator_when_configured() {
     orch.handle_review_pr(review_pr_task()).await.unwrap();
 
     assert!(
-        orch.active_agents.contains_key("pr-spec-validator"),
+        orch.active_agents
+            .contains_key(&project_key("alpha", "pr-spec-validator")),
         "pr-spec-validator must be spawned; active_agents: {:?}",
         orch.active_agents.keys().collect::<Vec<_>>()
     );
@@ -2357,7 +2465,10 @@ async fn handle_review_pr_spawns_pr_spec_validator_when_configured() {
     // scoping; the env wiring itself is exercised by the existing
     // `reviewpr_dispatch_sets_env_vars` test through the same
     // dispatch helper.
-    let managed = orch.active_agents.get("pr-spec-validator").unwrap();
+    let managed = orch
+        .active_agents
+        .get(&project_key("alpha", "pr-spec-validator"))
+        .unwrap();
     assert!(
         managed.session_id.starts_with("pr-spec-validator-"),
         "session id should be scoped to the agent, got: {}",
@@ -2551,7 +2662,9 @@ async fn handle_review_pr_spec_validator_skipped_does_not_post_pending() {
         "skipped pr-spec-validator must NOT post adf/spec pending; got: {contexts:?}"
     );
     assert!(
-        !orch.active_agents.contains_key("pr-spec-validator"),
+        !orch
+            .active_agents
+            .contains_key(&project_key("alpha", "pr-spec-validator")),
         "pr-spec-validator must not be in active_agents when subscription gate rejects"
     );
     // Sanity: the other two agents still spawned + posted.
@@ -2694,7 +2807,8 @@ async fn handle_review_pr_spawns_pr_test_guardian_when_configured() {
     orch.handle_review_pr(review_pr_task()).await.unwrap();
 
     assert!(
-        orch.active_agents.contains_key("pr-test-guardian"),
+        orch.active_agents
+            .contains_key(&project_key("alpha", "pr-test-guardian")),
         "pr-test-guardian must be spawned; active_agents: {:?}",
         orch.active_agents.keys().collect::<Vec<_>>()
     );
@@ -2703,7 +2817,10 @@ async fn handle_review_pr_spawns_pr_test_guardian_when_configured() {
     // scoping; the env wiring itself is exercised by the existing
     // `reviewpr_dispatch_sets_env_vars` test through the same dispatch
     // helper.
-    let managed = orch.active_agents.get("pr-test-guardian").unwrap();
+    let managed = orch
+        .active_agents
+        .get(&project_key("alpha", "pr-test-guardian"))
+        .unwrap();
     assert!(
         managed.session_id.starts_with("pr-test-guardian-"),
         "session id should be scoped to the agent, got: {}",
@@ -2898,7 +3015,9 @@ async fn handle_review_pr_test_guardian_skipped_does_not_post_pending() {
         "skipped pr-test-guardian must NOT post adf/test pending; got: {contexts:?}"
     );
     assert!(
-        !orch.active_agents.contains_key("pr-test-guardian"),
+        !orch
+            .active_agents
+            .contains_key(&project_key("alpha", "pr-test-guardian")),
         "pr-test-guardian must not be in active_agents when subscription gate rejects"
     );
     // Sanity: the other two agents still spawned + posted.
@@ -2975,12 +3094,14 @@ async fn handle_review_pr_spawns_pr_compliance_watchdog_when_configured() {
     orch.handle_review_pr(review_pr_task()).await.unwrap();
 
     assert!(
-        orch.active_agents.contains_key("pr-reviewer"),
+        orch.active_agents
+            .contains_key(&project_key("alpha", "pr-reviewer")),
         "pr-reviewer must spawn alongside the new compliance agent; active_agents: {:?}",
         orch.active_agents.keys().collect::<Vec<_>>()
     );
     assert!(
-        orch.active_agents.contains_key("pr-compliance-watchdog"),
+        orch.active_agents
+            .contains_key(&project_key("alpha", "pr-compliance-watchdog")),
         "pr-compliance-watchdog must be spawned by the generic fan-out arm; active_agents: {:?}",
         orch.active_agents.keys().collect::<Vec<_>>()
     );
@@ -3189,7 +3310,9 @@ async fn handle_review_pr_compliance_watchdog_skipped_does_not_post_pending() {
         "skipped pr-compliance-watchdog must NOT post adf/compliance pending; got: {contexts:?}"
     );
     assert!(
-        !orch.active_agents.contains_key("pr-compliance-watchdog"),
+        !orch
+            .active_agents
+            .contains_key(&project_key("alpha", "pr-compliance-watchdog")),
         "pr-compliance-watchdog must not be in active_agents when subscription gate rejects"
     );
 }
@@ -3277,7 +3400,8 @@ async fn handle_review_pr_spawns_pr_security_sentinel_when_configured() {
     orch.handle_review_pr(review_pr_task()).await.unwrap();
 
     assert!(
-        orch.active_agents.contains_key("pr-security-sentinel"),
+        orch.active_agents
+            .contains_key(&project_key("alpha", "pr-security-sentinel")),
         "pr-security-sentinel must be spawned; active_agents: {:?}",
         orch.active_agents.keys().collect::<Vec<_>>()
     );
@@ -3286,7 +3410,10 @@ async fn handle_review_pr_spawns_pr_security_sentinel_when_configured() {
     // scoping; the env wiring itself is exercised by the existing
     // `reviewpr_dispatch_sets_env_vars` test through the same
     // dispatch helper.
-    let managed = orch.active_agents.get("pr-security-sentinel").unwrap();
+    let managed = orch
+        .active_agents
+        .get(&project_key("alpha", "pr-security-sentinel"))
+        .unwrap();
     assert!(
         managed.session_id.starts_with("pr-security-sentinel-"),
         "session id should be scoped to the agent, got: {}",
@@ -3481,7 +3608,9 @@ async fn handle_review_pr_security_sentinel_skipped_does_not_post_pending() {
         "skipped pr-security-sentinel must NOT post adf/security pending; got: {contexts:?}"
     );
     assert!(
-        !orch.active_agents.contains_key("pr-security-sentinel"),
+        !orch
+            .active_agents
+            .contains_key(&project_key("alpha", "pr-security-sentinel")),
         "pr-security-sentinel must not be in active_agents when subscription gate rejects"
     );
     // Sanity: the other two agents still spawned + posted.
@@ -3732,7 +3861,7 @@ async fn test_mutating_agent_fails_closed_when_worktree_creation_fails() {
         Err(OrchestratorError::WorktreeCreationFailed { .. })
     ));
     assert!(
-        !orch.active_agents.contains_key("echo-safety"),
+        !orch.active_agents.contains_key(&legacy_key("echo-safety")),
         "agent must not spawn in the shared checkout after worktree failure"
     );
 }

@@ -9,7 +9,7 @@ use std::time::Duration;
 use tracing::{error, info, warn};
 
 use crate::{
-    dispatcher, mention, mention_chain, webhook, AgentOrchestrator, OrchestratorError,
+    agent_key, dispatcher, mention, mention_chain, webhook, AgentOrchestrator, OrchestratorError,
     ScheduleEvent,
 };
 
@@ -163,7 +163,8 @@ impl AgentOrchestrator {
 
                     if let Err(e) = self.spawn_agent(&mention_def).await {
                         error!(agent = %agent_name, issue = issue_number, error = %e, "webhook: failed to spawn agent");
-                    } else if let Some(agent) = self.active_agents.get_mut(&mention_def.name) {
+                    } else if let Some(agent) = self.active_agents.get_mut(&agent_key(&mention_def))
+                    {
                         agent.spawned_by_mention = true;
                         agent.mention_chain_id = Some(chain_id);
                         agent.mention_depth = Some(depth);
@@ -262,7 +263,9 @@ impl AgentOrchestrator {
 
                         if let Err(e) = self.spawn_agent(&mention_def).await {
                             error!(agent = %agent_name, issue = issue_number, error = %e, "webhook: failed to spawn agent");
-                        } else if let Some(agent) = self.active_agents.get_mut(&mention_def.name) {
+                        } else if let Some(agent) =
+                            self.active_agents.get_mut(&agent_key(&mention_def))
+                        {
                             agent.spawned_by_mention = true;
                             agent.mention_chain_id = Some(chain_id);
                             agent.mention_depth = Some(depth);
