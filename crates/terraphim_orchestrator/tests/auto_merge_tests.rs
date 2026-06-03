@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use async_trait::async_trait;
+use terraphim_orchestrator::pr_gate::{CommitStatusState, CommitStatusSummary};
 use terraphim_orchestrator::pr_poller::{PrComment, PrSummary, PrTracker};
 use terraphim_orchestrator::pr_review::AutoMergeCriteria;
 use terraphim_orchestrator::{
@@ -98,6 +99,7 @@ fn minimal_config(working_dir: PathBuf) -> OrchestratorConfig {
 struct InMemoryPrTracker {
     prs: Vec<PrSummary>,
     comments_by_pr: HashMap<u64, Vec<PrComment>>,
+    statuses_by_pr: HashMap<u64, Vec<CommitStatusSummary>>,
 }
 
 impl InMemoryPrTracker {
@@ -108,6 +110,18 @@ impl InMemoryPrTracker {
     fn with_pr(mut self, pr: PrSummary, comments: Vec<PrComment>) -> Self {
         self.comments_by_pr.insert(pr.number, comments);
         self.prs.push(pr);
+        self
+    }
+
+    /// Attach commit statuses to a PR keyed by PR number. The in-memory case
+    /// keys on PR number (head SHA staleness is exercised separately by the
+    /// structural footer check), so the supplied statuses are returned for any
+    /// requested head SHA.
+    fn with_statuses(mut self, pr_number: u64, statuses: &[(&str, CommitStatusState)]) -> Self {
+        self.statuses_by_pr.insert(
+            pr_number,
+            statuses.iter().map(|(c, s)| status(c, *s)).collect(),
+        );
         self
     }
 }
@@ -124,6 +138,28 @@ impl PrTracker for InMemoryPrTracker {
             .get(&pr_number)
             .cloned()
             .unwrap_or_default())
+    }
+
+    async fn list_head_commit_statuses(
+        &self,
+        pr_number: u64,
+        _head_sha: &str,
+    ) -> Result<Vec<CommitStatusSummary>, String> {
+        Ok(self
+            .statuses_by_pr
+            .get(&pr_number)
+            .cloned()
+            .unwrap_or_default())
+    }
+}
+
+/// Build a single [`CommitStatusSummary`] with no timestamp (the verdict-poll
+/// path classifies on missing/pending/fail, independent of timestamps).
+fn status(ctx: &str, state: CommitStatusState) -> CommitStatusSummary {
+    CommitStatusSummary {
+        context: ctx.to_string(),
+        state,
+        created_at_unix: None,
     }
 }
 
@@ -170,7 +206,7 @@ async fn auto_merge_requires_all_gates() {
         vec![reviewer_comment(1, GO_5_5_CLEAN, "2026-01-02T00:00:00Z")],
     );
 
-    orch.poll_pending_reviews_for_project(PROJECT, &tracker, &AutoMergeCriteria::default())
+    orch.poll_pending_reviews_for_project(PROJECT, &tracker, &AutoMergeCriteria::default(), &[])
         .await;
 
     assert_eq!(
@@ -206,7 +242,7 @@ async fn auto_merge_blocked_on_p1_present() {
         vec![reviewer_comment(2, NOGO_2_5, "2026-01-02T00:00:00Z")],
     );
 
-    orch.poll_pending_reviews_for_project(PROJECT, &tracker, &AutoMergeCriteria::default())
+    orch.poll_pending_reviews_for_project(PROJECT, &tracker, &AutoMergeCriteria::default(), &[])
         .await;
 
     assert_eq!(
@@ -229,7 +265,7 @@ async fn auto_merge_blocked_on_non_agent_author() {
         vec![reviewer_comment(3, GO_5_5_CLEAN, "2026-01-02T00:00:00Z")],
     );
 
-    orch.poll_pending_reviews_for_project(PROJECT, &tracker, &AutoMergeCriteria::default())
+    orch.poll_pending_reviews_for_project(PROJECT, &tracker, &AutoMergeCriteria::default(), &[])
         .await;
 
     assert_eq!(
@@ -252,7 +288,7 @@ async fn auto_merge_blocked_on_large_diff() {
         vec![reviewer_comment(4, GO_5_5_CLEAN, "2026-01-02T00:00:00Z")],
     );
 
-    orch.poll_pending_reviews_for_project(PROJECT, &tracker, &AutoMergeCriteria::default())
+    orch.poll_pending_reviews_for_project(PROJECT, &tracker, &AutoMergeCriteria::default(), &[])
         .await;
 
     assert_eq!(
@@ -275,7 +311,7 @@ async fn auto_merge_idempotent_across_ticks() {
     );
 
     // First tick enqueues exactly one AutoMerge task.
-    orch.poll_pending_reviews_for_project(PROJECT, &tracker, &AutoMergeCriteria::default())
+    orch.poll_pending_reviews_for_project(PROJECT, &tracker, &AutoMergeCriteria::default(), &[])
         .await;
     assert_eq!(auto_merge_depth(&orch), 1, "first tick must enqueue");
 
@@ -284,8 +320,13 @@ async fn auto_merge_idempotent_across_ticks() {
     // limiter and the dedupe set each enforce this separately; both paths
     // hold the observable invariant that the queue depth stays at 1.
     for _ in 0..5 {
-        orch.poll_pending_reviews_for_project(PROJECT, &tracker, &AutoMergeCriteria::default())
-            .await;
+        orch.poll_pending_reviews_for_project(
+            PROJECT,
+            &tracker,
+            &AutoMergeCriteria::default(),
+            &[],
+        )
+        .await;
     }
     assert_eq!(
         auto_merge_depth(&orch),
@@ -312,7 +353,7 @@ async fn poll_skips_prs_without_reviewer_comment() {
     let tracker = InMemoryPrTracker::new()
         .with_pr(pr_summary(606, "claude-code", "2ef451d8", 42), vec![noise]);
 
-    orch.poll_pending_reviews_for_project(PROJECT, &tracker, &AutoMergeCriteria::default())
+    orch.poll_pending_reviews_for_project(PROJECT, &tracker, &AutoMergeCriteria::default(), &[])
         .await;
 
     assert_eq!(
@@ -339,12 +380,226 @@ async fn poll_handles_verdict_parse_error_gracefully() {
     );
 
     // This call must not panic and must not enqueue anything.
-    orch.poll_pending_reviews_for_project(PROJECT, &tracker, &AutoMergeCriteria::default())
+    orch.poll_pending_reviews_for_project(PROJECT, &tracker, &AutoMergeCriteria::default(), &[])
         .await;
 
     assert_eq!(
         auto_merge_depth(&orch),
         0,
         "malformed reviewer comment must be logged and skipped, never enqueued"
+    );
+}
+
+// ===================================================================
+// #2116: status-gate layer (required_merge_contexts)
+// ===================================================================
+//
+// Every case below uses GO_5_5_CLEAN (a clean 5/5 structural verdict whose
+// footer SHA is `2ef451d8`) authored by an agent, so the structural layer
+// passes -- isolating the new status layer. The PR head is `2ef451d8` so the
+// structural SHA-bind passes, except in the explicit stale-SHA case.
+
+/// Empty `required_merge_contexts` => the status layer is a no-op and the
+/// decision collapses to today's structural-only gate. Proves backward compat.
+#[tokio::test]
+async fn empty_required_contexts_preserves_today_behaviour() {
+    let mut orch =
+        AgentOrchestrator::new(minimal_config(tempfile::tempdir().unwrap().keep())).unwrap();
+
+    let tracker = InMemoryPrTracker::new().with_pr(
+        pr_summary(801, "claude-code", "2ef451d8", 42),
+        vec![reviewer_comment(1, GO_5_5_CLEAN, "2026-01-02T00:00:00Z")],
+    );
+
+    orch.poll_pending_reviews_for_project(PROJECT, &tracker, &AutoMergeCriteria::default(), &[])
+        .await;
+
+    assert_eq!(
+        auto_merge_depth(&orch),
+        1,
+        "empty required-context set must behave exactly as today (structural verdict only)"
+    );
+}
+
+/// One required context missing on the head => HumanReviewNeeded (depth 0).
+#[tokio::test]
+async fn one_required_context_missing_blocks() {
+    let mut orch =
+        AgentOrchestrator::new(minimal_config(tempfile::tempdir().unwrap().keep())).unwrap();
+
+    let tracker = InMemoryPrTracker::new()
+        .with_pr(
+            pr_summary(802, "claude-code", "2ef451d8", 42),
+            vec![reviewer_comment(1, GO_5_5_CLEAN, "2026-01-02T00:00:00Z")],
+        )
+        .with_statuses(802, &[("adf/test", CommitStatusState::Success)]);
+
+    let required = vec!["adf/test".to_string(), "adf/validation".to_string()];
+    orch.poll_pending_reviews_for_project(
+        PROJECT,
+        &tracker,
+        &AutoMergeCriteria::default(),
+        &required,
+    )
+    .await;
+
+    assert_eq!(
+        auto_merge_depth(&orch),
+        0,
+        "a missing required context (adf/validation) must block auto-merge"
+    );
+}
+
+/// All required contexts `success` on the head => Merge (depth 1).
+#[tokio::test]
+async fn all_required_contexts_success_merges() {
+    let mut orch =
+        AgentOrchestrator::new(minimal_config(tempfile::tempdir().unwrap().keep())).unwrap();
+
+    let tracker = InMemoryPrTracker::new()
+        .with_pr(
+            pr_summary(803, "claude-code", "2ef451d8", 42),
+            vec![reviewer_comment(1, GO_5_5_CLEAN, "2026-01-02T00:00:00Z")],
+        )
+        .with_statuses(
+            803,
+            &[
+                ("adf/test", CommitStatusState::Success),
+                ("adf/validation", CommitStatusState::Success),
+                ("adf/verification", CommitStatusState::Success),
+                ("adf/pr-reviewer", CommitStatusState::Success),
+            ],
+        );
+
+    let required = vec![
+        "adf/test".to_string(),
+        "adf/validation".to_string(),
+        "adf/verification".to_string(),
+        "adf/pr-reviewer".to_string(),
+    ];
+    orch.poll_pending_reviews_for_project(
+        PROJECT,
+        &tracker,
+        &AutoMergeCriteria::default(),
+        &required,
+    )
+    .await;
+
+    assert_eq!(
+        auto_merge_depth(&orch),
+        1,
+        "all required contexts success on head + clean structural verdict must enqueue AutoMerge"
+    );
+}
+
+/// All required contexts `success` BUT the structural verdict footer SHA does
+/// not prefix-match the PR head => HumanReviewNeeded (stale review, depth 0).
+#[tokio::test]
+async fn success_on_stale_sha_blocks() {
+    let mut orch =
+        AgentOrchestrator::new(minimal_config(tempfile::tempdir().unwrap().keep())).unwrap();
+
+    // PR head is a DIFFERENT SHA than the verdict footer `2ef451d8`.
+    let tracker = InMemoryPrTracker::new()
+        .with_pr(
+            pr_summary(804, "claude-code", "deadbeef99aa", 42),
+            vec![reviewer_comment(1, GO_5_5_CLEAN, "2026-01-02T00:00:00Z")],
+        )
+        .with_statuses(
+            804,
+            &[
+                ("adf/test", CommitStatusState::Success),
+                ("adf/validation", CommitStatusState::Success),
+            ],
+        );
+
+    let required = vec!["adf/test".to_string(), "adf/validation".to_string()];
+    orch.poll_pending_reviews_for_project(
+        PROJECT,
+        &tracker,
+        &AutoMergeCriteria::default(),
+        &required,
+    )
+    .await;
+
+    assert_eq!(
+        auto_merge_depth(&orch),
+        0,
+        "structural verdict reviewed a stale SHA must block even when all statuses are green"
+    );
+}
+
+/// A required context in `failure` state => HumanReviewNeeded (depth 0).
+#[tokio::test]
+async fn failed_required_context_blocks() {
+    let mut orch =
+        AgentOrchestrator::new(minimal_config(tempfile::tempdir().unwrap().keep())).unwrap();
+
+    let tracker = InMemoryPrTracker::new()
+        .with_pr(
+            pr_summary(805, "claude-code", "2ef451d8", 42),
+            vec![reviewer_comment(1, GO_5_5_CLEAN, "2026-01-02T00:00:00Z")],
+        )
+        .with_statuses(
+            805,
+            &[
+                ("adf/test", CommitStatusState::Success),
+                ("adf/validation", CommitStatusState::Failure),
+                ("adf/verification", CommitStatusState::Success),
+            ],
+        );
+
+    let required = vec![
+        "adf/test".to_string(),
+        "adf/validation".to_string(),
+        "adf/verification".to_string(),
+    ];
+    orch.poll_pending_reviews_for_project(
+        PROJECT,
+        &tracker,
+        &AutoMergeCriteria::default(),
+        &required,
+    )
+    .await;
+
+    assert_eq!(
+        auto_merge_depth(&orch),
+        0,
+        "a failed required context (adf/validation) must block auto-merge"
+    );
+}
+
+/// A required context still `pending` => HumanReviewNeeded (depth 0).
+#[tokio::test]
+async fn pending_required_context_blocks() {
+    let mut orch =
+        AgentOrchestrator::new(minimal_config(tempfile::tempdir().unwrap().keep())).unwrap();
+
+    let tracker = InMemoryPrTracker::new()
+        .with_pr(
+            pr_summary(806, "claude-code", "2ef451d8", 42),
+            vec![reviewer_comment(1, GO_5_5_CLEAN, "2026-01-02T00:00:00Z")],
+        )
+        .with_statuses(
+            806,
+            &[
+                ("adf/test", CommitStatusState::Success),
+                ("adf/verification", CommitStatusState::Pending),
+            ],
+        );
+
+    let required = vec!["adf/test".to_string(), "adf/verification".to_string()];
+    orch.poll_pending_reviews_for_project(
+        PROJECT,
+        &tracker,
+        &AutoMergeCriteria::default(),
+        &required,
+    )
+    .await;
+
+    assert_eq!(
+        auto_merge_depth(&orch),
+        0,
+        "a pending required context (adf/verification) must block auto-merge"
     );
 }
