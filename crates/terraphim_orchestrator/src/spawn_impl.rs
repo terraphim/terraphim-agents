@@ -549,7 +549,7 @@ impl AgentOrchestrator {
             .unwrap_or(0);
 
         self.active_agents.insert(
-            def.name.clone(),
+            agent_key(def),
             ManagedAgent {
                 definition: def.clone(),
                 handle,

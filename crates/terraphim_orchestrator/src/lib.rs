@@ -234,7 +234,12 @@ pub struct AgentOrchestrator {
     nightwatch: NightwatchMonitor,
     scheduler: TimeScheduler,
     compound_workflow: CompoundReviewWorkflow,
-    active_agents: HashMap<String, ManagedAgent>,
+    /// Active agents keyed by the project-qualified identity
+    /// `(project, name)` (see [`agent_key`]). Keying by `(project, name)`
+    /// rather than the bare agent name lets the same agent name (e.g.
+    /// `build-runner`) be active concurrently across different projects in
+    /// a polyrepo fleet without one project's dispatch shadowing another's.
+    active_agents: HashMap<(String, String), ManagedAgent>,
     rate_limiter: RateLimitTracker,
     shutdown_requested: bool,
     /// Total restart count per (project, agent) pair (persists across agent lifecycle).
@@ -1612,7 +1617,7 @@ impl AgentOrchestrator {
             });
         }
 
-        if !self.active_agents.contains_key(from_agent) {
+        if !self.is_agent_active_by_name(from_agent) {
             return Err(OrchestratorError::AgentNotFound(from_agent.to_string()));
         }
 
@@ -1626,7 +1631,7 @@ impl AgentOrchestrator {
             .ok_or_else(|| OrchestratorError::AgentNotFound(to_agent.to_string()))?;
 
         // If target isn't running, spawn it
-        if !self.active_agents.contains_key(to_agent) {
+        if !self.is_agent_active_by_name(to_agent) {
             self.spawn_agent(&to_def).await?;
         }
 
@@ -1939,8 +1944,23 @@ impl AgentOrchestrator {
     }
 
     /// Stop a specific agent by name.
+    ///
+    /// `active_agents` is keyed by `(project, name)`, but the callers of this
+    /// helper (drift alerts, scheduler stop-conditions) only have the bare
+    /// agent name to hand. We therefore resolve the first key whose name
+    /// component matches; agent names are unique within a single-project
+    /// fleet, and across projects the first match preserves the previous
+    /// (bare-name) behaviour.
     async fn stop_agent(&mut self, name: &str) {
-        if let Some(managed) = self.active_agents.remove(name) {
+        let key = self
+            .active_agents
+            .keys()
+            .find(|(_project, agent_name)| agent_name == name)
+            .cloned();
+        let Some(key) = key else {
+            return;
+        };
+        if let Some(managed) = self.active_agents.remove(&key) {
             info!(agent = %name, "stopping agent");
             let grace = Duration::from_secs(5);
             let mut handle = managed.handle;
@@ -1953,7 +1973,11 @@ impl AgentOrchestrator {
 
     /// Shutdown all active agents.
     async fn shutdown_all_agents(&mut self) {
-        let names: Vec<String> = self.active_agents.keys().cloned().collect();
+        let names: Vec<String> = self
+            .active_agents
+            .keys()
+            .map(|(_project, name)| name.clone())
+            .collect();
         for name in names {
             self.stop_agent(&name).await;
         }
@@ -1972,16 +1996,43 @@ impl AgentOrchestrator {
         self.spawn_agent(&def).await
     }
 
+    /// Check if an agent with the given name is active in any project.
+    ///
+    /// `active_agents` is keyed by `(project, name)`; this checks the name
+    /// component only, for callers (handoff, test helpers) that have just the
+    /// bare agent name.
+    pub(crate) fn is_agent_active_by_name(&self, name: &str) -> bool {
+        self.active_agents
+            .keys()
+            .any(|(_project, agent_name)| agent_name == name)
+    }
+
+    /// Look up the first active agent whose name component matches, ignoring
+    /// the project. Used by name-only callers (mention chain resolution).
+    pub(crate) fn active_agent_by_name(&self, name: &str) -> Option<&ManagedAgent> {
+        self.active_agents
+            .iter()
+            .find(|((_project, agent_name), _)| agent_name == name)
+            .map(|(_key, managed)| managed)
+    }
+
     /// Check if an agent is in the active_agents map (test helper).
     #[doc(hidden)]
     pub fn is_agent_active(&self, name: &str) -> bool {
-        self.active_agents.contains_key(name)
+        self.is_agent_active_by_name(name)
     }
 
     /// Test helper: remove an agent from active_agents so it can be re-spawned.
     #[doc(hidden)]
     pub fn remove_agent_for_test(&mut self, name: &str) {
-        self.active_agents.remove(name);
+        let key = self
+            .active_agents
+            .keys()
+            .find(|(_project, agent_name)| agent_name == name)
+            .cloned();
+        if let Some(key) = key {
+            self.active_agents.remove(&key);
+        }
     }
 
     /// Test helper: set last_run_commits for a given agent.

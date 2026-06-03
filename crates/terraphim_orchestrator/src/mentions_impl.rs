@@ -6,7 +6,9 @@
 
 use tracing::{info, warn};
 
-use crate::{config, dispatcher, mention, mention_chain, AgentOrchestrator, ScheduleEvent};
+use crate::{
+    agent_key, config, dispatcher, mention, mention_chain, AgentOrchestrator, ScheduleEvent,
+};
 
 impl AgentOrchestrator {
     /// Uses repo-wide comments endpoint with `since` cursor. On first run
@@ -316,7 +318,9 @@ impl AgentOrchestrator {
                                 error = %e,
                                 "failed to spawn agent for qualified mention"
                             );
-                        } else if let Some(active) = self.active_agents.get_mut(&mention_def.name) {
+                        } else if let Some(active) =
+                            self.active_agents.get_mut(&agent_key(&mention_def))
+                        {
                             active.spawned_by_mention = true;
                             active.mention_chain_id = Some(chain_id);
                             active.mention_depth = Some(depth);
@@ -471,7 +475,7 @@ impl AgentOrchestrator {
                             if let Err(e) = self.spawn_agent(&mention_def).await {
                                 tracing::error!(agent = %agent_name, issue = issue_number, error = %e, "failed to spawn agent");
                             } else if let Some(agent) =
-                                self.active_agents.get_mut(&mention_def.name)
+                                self.active_agents.get_mut(&agent_key(&mention_def))
                             {
                                 agent.spawned_by_mention = true;
                                 agent.mention_chain_id = Some(chain_id);
@@ -587,7 +591,7 @@ impl AgentOrchestrator {
                                 if let Err(e) = self.spawn_agent(&mention_def).await {
                                     tracing::error!(agent = %agent_name, issue = issue_number, error = %e, "failed to spawn agent");
                                 } else if let Some(agent) =
-                                    self.active_agents.get_mut(&mention_def.name)
+                                    self.active_agents.get_mut(&agent_key(&mention_def))
                                 {
                                     agent.spawned_by_mention = true;
                                     agent.mention_chain_id = Some(chain_id);
@@ -638,7 +642,7 @@ impl AgentOrchestrator {
         // Fast local check: if agent is already running, skip immediately.
         // This prevents races where the Gitea API returns stale assignee data
         // because a concurrent dispatch path just assigned the issue milliseconds ago.
-        if self.active_agents.contains_key(agent_name) {
+        if self.is_agent_active_by_name(agent_name) {
             warn!(
                 agent = %agent_name,
                 issue = issue_number,
@@ -673,7 +677,7 @@ impl AgentOrchestrator {
             Ok(assignees) => {
                 if assignees.iter().any(|a| a == agent_name) {
                     // Already assigned -- check if agent is actively running
-                    if self.active_agents.contains_key(agent_name) {
+                    if self.is_agent_active_by_name(agent_name) {
                         warn!(
                             agent = %agent_name,
                             issue = issue_number,
@@ -730,7 +734,7 @@ impl AgentOrchestrator {
         _max_depth: u32,
     ) -> (String, u32, String) {
         if agent_names.iter().any(|n| n == comment_author) {
-            if let Some(active) = self.active_agents.get(comment_author) {
+            if let Some(active) = self.active_agent_by_name(comment_author) {
                 let parent_chain_id = active
                     .mention_chain_id
                     .clone()
