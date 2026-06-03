@@ -84,8 +84,15 @@ impl AgentOrchestrator {
                 }
             };
 
-            self.poll_pending_reviews_for_project(&project_id, &tracker, &criteria)
-                .await;
+            let required_contexts = self.config.required_merge_contexts_for_project(&project_id);
+
+            self.poll_pending_reviews_for_project(
+                &project_id,
+                &tracker,
+                &criteria,
+                &required_contexts,
+            )
+            .await;
         }
 
         Ok(())
@@ -98,6 +105,7 @@ impl AgentOrchestrator {
         project_id: &str,
         tracker: &T,
         criteria: &pr_review::AutoMergeCriteria,
+        required_contexts: &[String],
     ) {
         let prs = match tracker.list_open_prs().await {
             Ok(prs) => prs,
@@ -135,7 +143,34 @@ impl AgentOrchestrator {
                 }
             };
 
-            let outcome = pr_poller::evaluate_pr_verdict(&pr, &comments, criteria);
+            // Fetch the commit statuses posted on this PR's current head SHA.
+            // On error, skip this PR this tick (retried next tick); never merge
+            // on missing data. The default tracker impl returns an empty list,
+            // which combined with an empty `required_contexts` is a no-op.
+            let head_statuses = match tracker
+                .list_head_commit_statuses(pr.number, &pr.head_sha)
+                .await
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!(
+                        project = %project_id,
+                        pr = pr.number,
+                        sha = %pr.head_sha,
+                        error = %e,
+                        "failed to list head commit statuses; treating as not-ready (skipping this tick)"
+                    );
+                    continue;
+                }
+            };
+
+            let outcome = pr_poller::evaluate_pr_verdict(
+                &pr,
+                &comments,
+                &head_statuses,
+                criteria,
+                required_contexts,
+            );
 
             // Emit PrReviewed for any outcome that resolved a parsed verdict.
             #[cfg(feature = "quickwit")]
