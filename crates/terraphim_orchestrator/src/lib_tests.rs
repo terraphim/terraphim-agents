@@ -1914,6 +1914,7 @@ fn review_pr_config_with_fanout(cli_tool: &str) -> (OrchestratorConfig, TempDir)
                     context: "adf/pr-reviewer".to_string(),
                 },
             ],
+            ..Default::default()
         },
     );
     (config, tmp)
@@ -2050,6 +2051,7 @@ async fn handle_review_pr_skips_missing_agents() {
                 context: "adf/pr-reviewer".to_string(),
             },
         ],
+        ..Default::default()
     });
     let mut orch = AgentOrchestrator::new(config).unwrap();
 
@@ -2331,6 +2333,7 @@ fn review_pr_config_with_spec_fanout(cli_tool: &str) -> (OrchestratorConfig, Tem
                 context: "adf/spec".to_string(),
             },
         ],
+        ..Default::default()
     });
     (config, tmp)
 }
@@ -2676,6 +2679,7 @@ fn review_pr_config_with_test_fanout(cli_tool: &str) -> (OrchestratorConfig, Tem
                 context: "adf/test".to_string(),
             },
         ],
+        ..Default::default()
     });
     (config, tmp)
 }
@@ -2959,6 +2963,7 @@ fn review_pr_config_with_compliance_fanout(cli_tool: &str) -> (OrchestratorConfi
                 context: "adf/compliance".to_string(),
             },
         ],
+        ..Default::default()
     });
     (config, tmp)
 }
@@ -3259,6 +3264,7 @@ fn review_pr_config_with_security_fanout(cli_tool: &str) -> (OrchestratorConfig,
                 context: "adf/security".to_string(),
             },
         ],
+        ..Default::default()
     });
     (config, tmp)
 }

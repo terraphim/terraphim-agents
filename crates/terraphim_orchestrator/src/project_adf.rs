@@ -148,6 +148,7 @@ impl TomlProjectAdfConfig {
                     context: e.context,
                 })
                 .collect(),
+            ..Default::default()
         });
 
         Ok(ProjectAdfConfig {

@@ -76,6 +76,19 @@ pub struct PrComment {
 pub trait PrTracker: Send + Sync {
     async fn list_open_prs(&self) -> Result<Vec<PrSummary>, String>;
     async fn fetch_pr_comments(&self, pr_number: u64) -> Result<Vec<PrComment>, String>;
+
+    /// Commit statuses posted on `head_sha` for `pr_number`. The default impl
+    /// returns an empty list (no statuses) so existing in-memory trackers keep
+    /// working unchanged and the status layer is a no-op for them. `pr_number`
+    /// is passed for trackers that key on the PR rather than the SHA; the Gitea
+    /// implementation keys on `head_sha`.
+    async fn list_head_commit_statuses(
+        &self,
+        _pr_number: u64,
+        _head_sha: &str,
+    ) -> Result<Vec<crate::pr_gate::CommitStatusSummary>, String> {
+        Ok(Vec::new())
+    }
 }
 
 /// Outcome of a successful merge call, decoupled from
@@ -157,6 +170,28 @@ impl PrTracker for GiteaPrTracker {
                         user_login: c.user.login,
                         body: c.body,
                         updated_at: c.updated_at,
+                    })
+                    .collect()
+            })
+            .map_err(|e| e.to_string())
+    }
+
+    async fn list_head_commit_statuses(
+        &self,
+        _pr_number: u64,
+        head_sha: &str,
+    ) -> Result<Vec<crate::pr_gate::CommitStatusSummary>, String> {
+        let owner = self.inner.owner().to_string();
+        let repo = self.inner.repo().to_string();
+        self.inner
+            .list_commit_statuses(&owner, &repo, head_sha)
+            .await
+            .map(|v| {
+                v.into_iter()
+                    .map(|s| crate::pr_gate::CommitStatusSummary {
+                        context: s.context,
+                        state: crate::pr_gate::CommitStatusState::from_api_str(&s.state),
+                        created_at_unix: parse_rfc3339_to_unix(s.created_at.as_deref()),
                     })
                     .collect()
             })
@@ -260,8 +295,63 @@ pub fn latest_reviewer_comment(comments: &[PrComment]) -> Option<&PrComment> {
 pub fn evaluate_pr_verdict(
     pr: &PrSummary,
     comments: &[PrComment],
+    head_statuses: &[crate::pr_gate::CommitStatusSummary],
     criteria: &AutoMergeCriteria,
+    required_contexts: &[String],
 ) -> EvaluationOutcome {
+    use crate::pr_gate::{self, PrGateDecision, PrGateSnapshot};
+
+    // 1. Status layer (no-op when `required_contexts` is empty -- reconcile_pr_gate
+    //    returns ReadyForPolicy for an empty required set). Checked FIRST so a
+    //    missing required status blocks before any comment parsing.
+    let snapshot = PrGateSnapshot {
+        pr_number: pr.number,
+        head_sha: pr.head_sha.clone(),
+        base_branch: pr.base_ref.clone(),
+        required_contexts: required_contexts.to_vec(),
+        head_statuses: head_statuses.to_vec(),
+        // Staleness in this path is handled by missing/pending -> not Ready, so
+        // a `now_unix` of 0 deliberately never trips the stale-pending timeout.
+        now_unix: 0,
+    };
+    match pr_gate::reconcile_pr_gate(&snapshot) {
+        PrGateDecision::ReadyForPolicy => { /* fall through to the structural layer */ }
+        PrGateDecision::EnqueueMissingChecks { missing } => {
+            return EvaluationOutcome::HumanReviewNeeded {
+                reason: format!(
+                    "required status(es) not posted on head: {}",
+                    missing.join(", ")
+                ),
+            };
+        }
+        PrGateDecision::AwaitingChecks { pending } => {
+            return EvaluationOutcome::HumanReviewNeeded {
+                reason: format!(
+                    "required status(es) still pending on head: {}",
+                    pending.join(", ")
+                ),
+            };
+        }
+        PrGateDecision::BlockedByFailedChecks { failed } => {
+            return EvaluationOutcome::HumanReviewNeeded {
+                reason: format!(
+                    "required status(es) failed on head: {}",
+                    failed
+                        .iter()
+                        .map(|(c, s)| format!("{c}={s}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            };
+        }
+        PrGateDecision::FactoryFault { error } => {
+            return EvaluationOutcome::HumanReviewNeeded {
+                reason: format!("status-gate fault: {error}"),
+            };
+        }
+    }
+
+    // 2. Structural layer (existing).
     let Some(latest) = latest_reviewer_comment(comments) else {
         return EvaluationOutcome::NoReviewerComment;
     };
@@ -274,6 +364,19 @@ pub fn evaluate_pr_verdict(
             }
         }
     };
+
+    // 2b. Structural SHA-bind (closes research §2.2): the verdict footer's
+    //     `commit_short_hash` must reference the current head, else the review
+    //     is stale. `commit_short_hash` is a short prefix; `head_sha` may be
+    //     full or short, so compare by prefix in either direction.
+    if !sha_prefix_matches(&verdict.commit_short_hash, &pr.head_sha) {
+        return EvaluationOutcome::HumanReviewNeeded {
+            reason: format!(
+                "structural verdict reviewed {} but head is {} (stale review)",
+                verdict.commit_short_hash, pr.head_sha
+            ),
+        };
+    }
 
     let metadata = PrMetadata {
         pr_number: pr.number,
@@ -291,6 +394,43 @@ pub fn evaluate_pr_verdict(
             EvaluationOutcome::HumanReviewNeeded { reason }
         }
     }
+}
+
+/// True when either SHA string is a case-insensitive prefix of the other and
+/// the shorter is at least 7 chars (git short-SHA floor). Empty or too-short
+/// inputs return `false`.
+///
+/// Used to bind the structural verdict's `Last reviewed commit:` footer
+/// (`commit_short_hash`, typically 7-8 chars) to the PR's current `head_sha`
+/// (which may be a full 40-char SHA), closing the latent stale-review gap
+/// (research §2.2).
+pub fn sha_prefix_matches(footer_short: &str, head: &str) -> bool {
+    let a = footer_short.trim().to_lowercase();
+    let b = head.trim().to_lowercase();
+    if a.len() < 7 || b.len() < 7 {
+        return false;
+    }
+    let (short, long) = if a.len() <= b.len() {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    long.starts_with(short.as_str())
+}
+
+/// Parse an RFC3339 timestamp string into a Unix timestamp (seconds), or
+/// `None` when the input is absent or unparseable.
+///
+/// The decoupled `reconcile_pr_gates` path historically parsed the Gitea
+/// `created_at` string as an i64 directly (always yielding `None`); this
+/// helper parses it correctly so the new verdict-poll status layer carries a
+/// real timestamp. The legacy reconcile line is left untouched (out of scope
+/// for #2116).
+pub fn parse_rfc3339_to_unix(created_at: Option<&str>) -> Option<i64> {
+    let raw = created_at?;
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|dt| dt.timestamp())
 }
 
 fn describe_parse_error(err: VerdictParseError) -> String {
@@ -527,7 +667,7 @@ mod tests {
     #[test]
     fn evaluate_verdict_returns_no_reviewer_comment_when_empty() {
         let p = pr(1, "claude-code", "abc", 10);
-        let out = evaluate_pr_verdict(&p, &[], &AutoMergeCriteria::default());
+        let out = evaluate_pr_verdict(&p, &[], &[], &AutoMergeCriteria::default(), &[]);
         assert_eq!(out, EvaluationOutcome::NoReviewerComment);
     }
 
@@ -535,8 +675,93 @@ mod tests {
     fn evaluate_verdict_returns_parse_error_on_malformed_body() {
         let p = pr(1, "claude-code", "abc", 10);
         let c = comment(7, PR_REVIEWER_LOGIN, "garbage", "2026-01-01T00:00:00Z");
-        let out = evaluate_pr_verdict(&p, &[c], &AutoMergeCriteria::default());
+        let out = evaluate_pr_verdict(&p, &[c], &[], &AutoMergeCriteria::default(), &[]);
         assert!(matches!(out, EvaluationOutcome::ParseError { .. }));
+    }
+
+    #[test]
+    fn evaluate_pr_verdict_status_layer_blocks_before_parse() {
+        // A required context with no posted status must block (HumanReviewNeeded)
+        // even when there are NO comments at all -- the status layer is checked
+        // before the structural layer, so it pre-empts NoReviewerComment.
+        let p = pr(1, "claude-code", "2ef451d8aabbcc", 10);
+        let required = vec!["adf/test".to_string()];
+        let out = evaluate_pr_verdict(&p, &[], &[], &AutoMergeCriteria::default(), &required);
+        match out {
+            EvaluationOutcome::HumanReviewNeeded { reason } => {
+                assert!(reason.contains("adf/test"), "reason was: {reason}");
+                assert!(reason.contains("not posted"), "reason was: {reason}");
+            }
+            other => panic!("expected HumanReviewNeeded, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sha_prefix_matches_short_is_prefix_of_long() {
+        assert!(sha_prefix_matches(
+            "2ef451d8",
+            "2ef451d8aabbccddeeff00112233445566778899"
+        ));
+    }
+
+    #[test]
+    fn sha_prefix_matches_long_is_anchor_for_short() {
+        // Either argument order works: the shorter is matched against the longer.
+        assert!(sha_prefix_matches(
+            "2ef451d8aabbccddeeff00112233445566778899",
+            "2ef451d8"
+        ));
+    }
+
+    #[test]
+    fn sha_prefix_matches_equal_short_shas() {
+        assert!(sha_prefix_matches("2ef451d8", "2ef451d8"));
+    }
+
+    #[test]
+    fn sha_prefix_matches_case_insensitive() {
+        assert!(sha_prefix_matches("2EF451D8", "2ef451d8aabbcc"));
+    }
+
+    #[test]
+    fn sha_prefix_matches_rejects_mismatch() {
+        assert!(!sha_prefix_matches("2ef451d8", "62672e38aabbcc"));
+    }
+
+    #[test]
+    fn sha_prefix_matches_rejects_too_short() {
+        assert!(!sha_prefix_matches("2ef451", "2ef451d8aabbcc"));
+        assert!(!sha_prefix_matches("2ef451d8", "2ef451"));
+    }
+
+    #[test]
+    fn sha_prefix_matches_rejects_empty() {
+        assert!(!sha_prefix_matches("", "2ef451d8aabbcc"));
+        assert!(!sha_prefix_matches("2ef451d8", ""));
+    }
+
+    #[test]
+    fn parse_rfc3339_to_unix_parses_valid() {
+        // 2026-03-31T12:00:00Z
+        assert_eq!(
+            parse_rfc3339_to_unix(Some("2026-03-31T12:00:00Z")),
+            Some(1_774_958_400)
+        );
+    }
+
+    #[test]
+    fn parse_rfc3339_to_unix_handles_offset() {
+        // Same instant expressed with a +02:00 offset must equal 14:00 +02:00.
+        assert_eq!(
+            parse_rfc3339_to_unix(Some("2026-03-31T14:00:00+02:00")),
+            Some(1_774_958_400)
+        );
+    }
+
+    #[test]
+    fn parse_rfc3339_to_unix_none_and_garbage() {
+        assert_eq!(parse_rfc3339_to_unix(None), None);
+        assert_eq!(parse_rfc3339_to_unix(Some("not-a-timestamp")), None);
     }
 
     #[test]
