@@ -2012,6 +2012,7 @@ async fn handle_review_pr_build_runner_does_not_collide_across_projects() {
                 name: "build-runner".to_string(),
                 context: "adf/build".to_string(),
             }],
+            ..Default::default()
         },
     );
 
