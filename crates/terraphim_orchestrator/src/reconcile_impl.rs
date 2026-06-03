@@ -389,8 +389,9 @@ impl AgentOrchestrator {
 
     /// Kill agents that have exceeded their wall-clock timeout and respawn with fallback.
     async fn poll_wall_timeouts(&mut self) {
-        let mut timed_out: Vec<String> = Vec::new();
-        for (name, managed) in &self.active_agents {
+        let mut timed_out: Vec<(String, String)> = Vec::new();
+        for (key, managed) in &self.active_agents {
+            let name = &key.1;
             if let Some(max_secs) = managed.definition.max_cpu_seconds {
                 let elapsed = managed.started_at.elapsed();
                 if elapsed > Duration::from_secs(max_secs) {
@@ -400,13 +401,14 @@ impl AgentOrchestrator {
                         max_cpu_seconds = max_secs,
                         "AGENT EXCEEDED max_cpu_seconds: killing for fallback respawn"
                     );
-                    timed_out.push(name.clone());
+                    timed_out.push(key.clone());
                 }
             }
         }
 
-        for name in timed_out {
-            if let Some(managed) = self.active_agents.remove(&name) {
+        for key in timed_out {
+            let name = key.1.clone();
+            if let Some(managed) = self.active_agents.remove(&key) {
                 let def = managed.definition.clone();
 
                 // Kill the process
@@ -451,15 +453,18 @@ impl AgentOrchestrator {
 
     /// Poll all active agents for exit and handle exits per layer.
     pub(crate) async fn poll_agent_exits(&mut self) {
-        // Collect exited agents first to avoid borrow conflict
-        let mut exited: Vec<(String, AgentDefinition, std::process::ExitStatus)> = Vec::new();
+        // Collect exited agents first to avoid borrow conflict.
+        // Keyed by (project, name); the bare name for logging is `key.1`.
+        let mut exited: Vec<((String, String), AgentDefinition, std::process::ExitStatus)> =
+            Vec::new();
         // Collect agents that exceeded their wall-clock timeout
-        let mut timed_out: Vec<String> = Vec::new();
+        let mut timed_out: Vec<(String, String)> = Vec::new();
 
-        for (name, managed) in &mut self.active_agents {
+        for (key, managed) in &mut self.active_agents {
+            let name = &key.1;
             match managed.handle.try_wait() {
                 Ok(Some(status)) => {
-                    exited.push((name.clone(), managed.definition.clone(), status));
+                    exited.push((key.clone(), managed.definition.clone(), status));
                 }
                 Ok(None) => {
                     // Still running -- check wall-clock timeout
@@ -472,7 +477,7 @@ impl AgentOrchestrator {
                                 max_cpu_seconds = max_secs,
                                 "AGENT EXCEEDED max_cpu_seconds: killing"
                             );
-                            timed_out.push(name.clone());
+                            timed_out.push(key.clone());
                         }
                     }
                 }
@@ -483,8 +488,9 @@ impl AgentOrchestrator {
         }
 
         // Kill timed-out agents
-        for name in timed_out {
-            if let Some(mut managed) = self.active_agents.remove(&name) {
+        for key in timed_out {
+            let name = key.1.clone();
+            if let Some(mut managed) = self.active_agents.remove(&key) {
                 let grace = Duration::from_secs(managed.definition.grace_period_secs.unwrap_or(5));
                 match managed.handle.shutdown(grace).await {
                     Ok(graceful) => {
@@ -518,12 +524,13 @@ impl AgentOrchestrator {
         let mut quota_exits: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut exit_telemetry: Vec<(String, control_plane::telemetry::CompletionEvent)> =
             Vec::new();
-        for (name, def, status) in &exited {
+        for (key, def, status) in &exited {
+            let name = &key.1;
             let mut stdout_lines: Vec<String> = Vec::new();
             let mut stderr_lines: Vec<String> = Vec::new();
             let mut output_lines: Vec<String> = Vec::new();
             let mut agent_tmp_path: Option<PathBuf> = None;
-            if let Some(managed) = self.active_agents.get_mut(name) {
+            if let Some(managed) = self.active_agents.get_mut(key) {
                 let cli_tool = managed.definition.cli_tool.clone();
                 let session_id = managed.session_id.clone();
                 let model = managed
@@ -569,18 +576,18 @@ impl AgentOrchestrator {
 
             let wall_time_secs = self
                 .active_agents
-                .get(name)
+                .get(key)
                 .map(|m| m.started_at.elapsed().as_secs_f64())
                 .unwrap_or(0.0);
 
             let routed_model = self
                 .active_agents
-                .get(name)
+                .get(key)
                 .and_then(|m| m.routed_model.clone());
 
             let (mention_chain_id, mention_depth, mention_parent_agent) = self
                 .active_agents
-                .get(name)
+                .get(key)
                 .map(|m| {
                     (
                         m.mention_chain_id.clone(),
@@ -592,7 +599,7 @@ impl AgentOrchestrator {
 
             let trigger = if self
                 .active_agents
-                .get(name)
+                .get(key)
                 .is_some_and(|m| m.spawned_by_mention)
             {
                 RunTrigger::Mention
@@ -969,9 +976,10 @@ impl AgentOrchestrator {
 
         // NOW remove from active_agents and handle exits.
         // Capture worktree_path before removing so we can commit + clean up.
-        for (name, def, status) in exited {
+        for (key, def, status) in exited {
+            let name = key.1.clone();
             let (worktree_path, commit_status_post) = {
-                let agent = self.active_agents.get(&name);
+                let agent = self.active_agents.get(&key);
                 (
                     agent.and_then(|m| m.worktree_path.clone()),
                     agent.and_then(|m| m.commit_status_post.clone()),
@@ -998,14 +1006,14 @@ impl AgentOrchestrator {
             // Disarm worktree guard on success so it doesn't conflict with
             // the explicit cleanup below.
             if status.success() {
-                if let Some(agent) = self.active_agents.get_mut(&name) {
+                if let Some(agent) = self.active_agents.get_mut(&key) {
                     if let Some(guard) = agent.worktree_guard.take() {
                         guard.keep();
                     }
                 }
             }
 
-            self.active_agents.remove(&name);
+            self.active_agents.remove(&key);
 
             if quota_exits.contains(&name) {
                 let mut local_unhealthy = self.provider_health.unhealthy_providers();
@@ -1382,8 +1390,8 @@ Remove the pause flag once the underlying failure is resolved:\n\n\
                 if def.layer != AgentLayer::Safety {
                     return false;
                 }
-                // Must not be currently active
-                if self.active_agents.contains_key(&def.name) {
+                // Must not be currently active (keyed by (project, name))
+                if self.active_agents.contains_key(&agent_key(def)) {
                     return false;
                 }
                 let key = agent_key(def);

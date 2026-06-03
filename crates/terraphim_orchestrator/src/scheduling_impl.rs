@@ -10,7 +10,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::config::AgentDefinition;
 use crate::{
-    build_flow_project_runtimes, flow, AgentOrchestrator, CorrectionAction, DriftAlert,
+    agent_key, build_flow_project_runtimes, flow, AgentOrchestrator, CorrectionAction, DriftAlert,
     ScheduleEvent,
 };
 
@@ -28,8 +28,8 @@ impl AgentOrchestrator {
                 !self.quarantined_agents.contains(&def.name)
             })
             .filter(|(def, _schedule)| {
-                // Skip if already active
-                !self.active_agents.contains_key(&def.name)
+                // Skip if already active (keyed by (project, name))
+                !self.active_agents.contains_key(&agent_key(def))
             })
             .filter_map(|(def, schedule)| {
                 // Get the next fire time after last_tick_time
