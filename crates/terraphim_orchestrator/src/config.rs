@@ -319,6 +319,15 @@ pub struct PrDispatchConfig {
     /// the legacy `pr-reviewer`-only behaviour.
     #[serde(default)]
     pub agents_on_pr_open: Vec<PrDispatchEntry>,
+
+    /// Commit-status contexts that MUST be `success` on a PR's current head SHA
+    /// before the auto-merge poller may enqueue it. Compared as literal strings
+    /// against the contexts Gitea reports. Empty (the default) means "no status
+    /// gate" — auto-merge collapses to the structural-pr-review verdict alone,
+    /// preserving pre-#2116 behaviour. Layered IN ADDITION to (never instead of)
+    /// the structural verdict.
+    #[serde(default)]
+    pub required_merge_contexts: Vec<String>,
 }
 
 /// One row in [`PrDispatchConfig::agents_on_pr_open`].
@@ -339,6 +348,7 @@ impl PrDispatchConfig {
                 name: "pr-reviewer".to_string(),
                 context: "adf/pr-reviewer".to_string(),
             }],
+            required_merge_contexts: vec![],
         }
     }
 }
@@ -1455,6 +1465,27 @@ impl OrchestratorConfig {
             return d.agents_on_pr_open.clone();
         }
         PrDispatchConfig::legacy_default().agents_on_pr_open
+    }
+
+    /// Effective required commit-status contexts for auto-merge, resolved per
+    /// project. Precedence mirrors [`OrchestratorConfig::agents_on_pr_open_for_project`]:
+    ///   1. `pr_dispatch_per_project[project].required_merge_contexts`
+    ///   2. top-level `pr_dispatch.required_merge_contexts`
+    ///   3. empty (no status gate)
+    ///
+    /// Critically the fallback is `Vec::new()` (NOT [`PrDispatchConfig::legacy_default`],
+    /// which is about which agents to dispatch, not which contexts to require).
+    /// Projects that never declared a `[pr_dispatch]` block therefore get an
+    /// empty gate — byte-for-byte today's structural-only behaviour. This is the
+    /// backward-compatibility hinge for #2116.
+    pub fn required_merge_contexts_for_project(&self, project: &str) -> Vec<String> {
+        if let Some(d) = self.pr_dispatch_per_project.get(project) {
+            return d.required_merge_contexts.clone();
+        }
+        if let Some(d) = self.pr_dispatch.as_ref() {
+            return d.required_merge_contexts.clone();
+        }
+        Vec::new()
     }
 
     /// Resolve the effective working directory for an agent: the project's
@@ -2899,6 +2930,7 @@ agents_on_pr_open = [
                         context: "adf/pr-reviewer".to_string(),
                     },
                 ],
+                ..Default::default()
             },
         );
 
@@ -3075,6 +3107,208 @@ repo_path = "/tmp/o"
             .expect("beta block must be present");
         assert_eq!(beta.agents_on_pr_open.len(), 1);
         assert_eq!(beta.agents_on_pr_open[0].name, "pr-reviewer");
+    }
+
+    // ------------------------------------------------------------------
+    // #2116: required_merge_contexts resolution
+    // ------------------------------------------------------------------
+
+    /// With no `[pr_dispatch]` block at all, the required-context set for any
+    /// project is empty -- the status gate is a no-op and auto-merge collapses
+    /// to today's structural-only behaviour.
+    #[test]
+    fn required_merge_contexts_absent_block_is_empty() {
+        let toml_str = r#"
+working_dir = "/tmp/required-contexts-absent"
+
+[nightwatch]
+
+[compound_review]
+schedule = "0 2 * * *"
+repo_path = "/tmp"
+"#;
+        let cfg = OrchestratorConfig::from_toml(toml_str).unwrap();
+        assert!(
+            cfg.required_merge_contexts_for_project("any-project")
+                .is_empty(),
+            "absent pr_dispatch block must yield an empty required-context set"
+        );
+    }
+
+    /// A top-level `[pr_dispatch]` block with `required_merge_contexts` is the
+    /// fallback for any project lacking a per-project block.
+    #[test]
+    fn required_merge_contexts_top_level_fallback() {
+        let toml_str = r#"
+working_dir = "/tmp/required-contexts-top-level"
+
+[nightwatch]
+
+[compound_review]
+schedule = "0 2 * * *"
+repo_path = "/tmp"
+
+[pr_dispatch]
+required_merge_contexts = ["adf/test", "adf/validation"]
+"#;
+        let cfg = OrchestratorConfig::from_toml(toml_str).unwrap();
+        let ctxs = cfg.required_merge_contexts_for_project("any-project");
+        assert_eq!(
+            ctxs,
+            vec!["adf/test".to_string(), "adf/validation".to_string()]
+        );
+    }
+
+    /// A per-project `required_merge_contexts` overrides the top-level block.
+    #[test]
+    fn required_merge_contexts_per_project_overrides_top_level() {
+        let mut cfg = OrchestratorConfig::from_toml(
+            r#"
+working_dir = "/tmp/required-contexts-per-project"
+
+[nightwatch]
+
+[compound_review]
+schedule = "0 2 * * *"
+repo_path = "/tmp"
+
+[pr_dispatch]
+required_merge_contexts = ["adf/test"]
+"#,
+        )
+        .unwrap();
+        cfg.pr_dispatch_per_project.insert(
+            "alpha".to_string(),
+            PrDispatchConfig {
+                agents_on_pr_open: vec![],
+                required_merge_contexts: vec![
+                    "native-ci / build (push)".to_string(),
+                    "adf/validation".to_string(),
+                ],
+            },
+        );
+
+        assert_eq!(
+            cfg.required_merge_contexts_for_project("alpha"),
+            vec![
+                "native-ci / build (push)".to_string(),
+                "adf/validation".to_string()
+            ],
+            "per-project block must win over the top-level fallback"
+        );
+        assert_eq!(
+            cfg.required_merge_contexts_for_project("beta"),
+            vec!["adf/test".to_string()],
+            "beta has no per-project block so the top-level fallback applies"
+        );
+    }
+
+    /// A `[pr_dispatch]` block carrying both `agents_on_pr_open` and
+    /// `required_merge_contexts` round-trips through TOML.
+    #[test]
+    fn required_merge_contexts_deserialises() {
+        let toml_str = r#"
+working_dir = "/tmp/required-contexts-deser"
+
+[nightwatch]
+
+[compound_review]
+schedule = "0 2 * * *"
+repo_path = "/tmp"
+
+[pr_dispatch]
+agents_on_pr_open = [
+    { name = "pr-reviewer", context = "adf/pr-reviewer" },
+    { name = "pr-test-guardian", context = "adf/test" },
+]
+required_merge_contexts = [
+    "native-ci / build (push)",
+    "adf/test",
+    "adf/pr-reviewer",
+]
+"#;
+        let cfg = OrchestratorConfig::from_toml(toml_str).unwrap();
+        let dispatch = cfg.pr_dispatch.expect("pr_dispatch block must deserialise");
+        assert_eq!(dispatch.agents_on_pr_open.len(), 2);
+        assert_eq!(
+            dispatch.required_merge_contexts,
+            vec![
+                "native-ci / build (push)".to_string(),
+                "adf/test".to_string(),
+                "adf/pr-reviewer".to_string()
+            ]
+        );
+    }
+
+    /// `PrDispatchConfig::default()` and `legacy_default()` both carry an empty
+    /// `required_merge_contexts` -- proves the new field introduces no
+    /// behavioural change for un-migrated deployments.
+    #[test]
+    fn pr_dispatch_default_required_merge_contexts_empty() {
+        assert!(PrDispatchConfig::default()
+            .required_merge_contexts
+            .is_empty());
+        assert!(PrDispatchConfig::legacy_default()
+            .required_merge_contexts
+            .is_empty());
+    }
+
+    /// Issue #2116: a `[pr_dispatch]` block in an include carrying
+    /// `required_merge_contexts` is copied to `pr_dispatch_per_project` for
+    /// every project declared in the fragment, riding the existing
+    /// include-aggregation machinery.
+    #[test]
+    fn include_fragment_aggregates_required_merge_contexts() {
+        use tempfile::TempDir;
+
+        let tmp = TempDir::new().unwrap();
+        let conf_d = tmp.path().join("conf.d");
+        std::fs::create_dir(&conf_d).unwrap();
+
+        std::fs::write(
+            conf_d.join("alpha.toml"),
+            r#"
+[[projects]]
+id = "alpha"
+working_dir = "/tmp/alpha"
+
+[pr_dispatch]
+agents_on_pr_open = [
+    { name = "pr-reviewer", context = "adf/pr-reviewer" },
+]
+required_merge_contexts = [
+    "native-ci / build (push)",
+    "adf/pr-reviewer",
+]
+"#,
+        )
+        .unwrap();
+
+        let base_path = tmp.path().join("orchestrator.toml");
+        std::fs::write(
+            &base_path,
+            r#"
+working_dir = "/tmp/o"
+include = ["conf.d/*.toml"]
+
+[nightwatch]
+
+[compound_review]
+schedule = "0 0 * * *"
+repo_path = "/tmp/o"
+"#,
+        )
+        .unwrap();
+
+        let cfg = OrchestratorConfig::from_file(&base_path).unwrap();
+        assert_eq!(
+            cfg.required_merge_contexts_for_project("alpha"),
+            vec![
+                "native-ci / build (push)".to_string(),
+                "adf/pr-reviewer".to_string()
+            ],
+            "required_merge_contexts must aggregate from the include fragment"
+        );
     }
 
     /// Issue #962 Step 2: a `[pr_dispatch]` block in an include file with no
