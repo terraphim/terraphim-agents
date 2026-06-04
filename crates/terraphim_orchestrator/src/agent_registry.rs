@@ -104,30 +104,41 @@ impl AgentRegistry {
         let mut registry = Self::default();
 
         for agent in &config.agents {
-            let scope = AgentScope::from_project(agent.project.as_deref());
-            let key = AgentKey::new(scope.clone(), agent.name.clone());
-
-            if registry.by_key.contains_key(&key) {
-                return Err(OrchestratorError::Config(format!(
-                    "duplicate agent '{}' in project '{}'",
-                    agent.name,
-                    scope.label()
-                )));
+            // Register under the agent's primary scope, then under each
+            // `extra_projects` entry (#2175) so one definition can serve
+            // multiple projects. Each scope is a distinct key, so a verdict
+            // agent registered for N projects yields N lookup entries.
+            let primary = AgentScope::from_project(agent.project.as_deref());
+            let mut scopes = vec![primary];
+            for pid in &agent.extra_projects {
+                scopes.push(AgentScope::Project(pid.clone()));
             }
 
-            registry
-                .by_project
-                .entry(scope)
-                .or_default()
-                .insert(agent.name.clone());
-            registry.by_key.insert(
-                key.clone(),
-                RegisteredAgent {
-                    key,
-                    definition: agent.clone(),
-                    source: AgentSource::ConfigMerged,
-                },
-            );
+            for scope in scopes {
+                let key = AgentKey::new(scope.clone(), agent.name.clone());
+
+                if registry.by_key.contains_key(&key) {
+                    return Err(OrchestratorError::Config(format!(
+                        "duplicate agent '{}' in project '{}'",
+                        agent.name,
+                        scope.label()
+                    )));
+                }
+
+                registry
+                    .by_project
+                    .entry(scope)
+                    .or_default()
+                    .insert(agent.name.clone());
+                registry.by_key.insert(
+                    key.clone(),
+                    RegisteredAgent {
+                        key,
+                        definition: agent.clone(),
+                        source: AgentSource::ConfigMerged,
+                    },
+                );
+            }
         }
 
         Ok(registry)
@@ -268,6 +279,99 @@ event_only = true
         assert_eq!(beta_runner.definition.task, "beta-build");
         assert!(registry.lookup_legacy("build-runner").is_none());
         Ok(())
+    }
+
+    /// #2175: one agent with `extra_projects` is registered (and thus
+    /// lookup-able) under its primary project AND every extra project, so a
+    /// shared verdict agent can gate multiple polyrepos without duplicating
+    /// its template per project.
+    #[test]
+    fn registry_registers_agent_under_extra_projects() -> Result<(), Box<dyn std::error::Error>> {
+        let config = config_from(
+            r#"
+working_dir = "/tmp/t"
+
+[nightwatch]
+
+[compound_review]
+schedule = "0 2 * * *"
+repo_path = "/tmp/repo"
+
+[[projects]]
+id = "alpha"
+working_dir = "/tmp/alpha"
+
+[[projects]]
+id = "beta"
+working_dir = "/tmp/beta"
+
+[[projects]]
+id = "gamma"
+working_dir = "/tmp/gamma"
+
+[[agents]]
+name = "pr-verifier"
+layer = "Growth"
+cli_tool = "echo"
+task = "verify"
+project = "alpha"
+extra_projects = ["beta", "gamma"]
+"#,
+        )?;
+
+        let registry = AgentRegistry::from_config(&config)?;
+        // One definition -> three registrations (alpha, beta, gamma).
+        assert_eq!(registry.len(), 3);
+        for project in ["alpha", "beta", "gamma"] {
+            let agent = registry
+                .lookup_project(project, "pr-verifier")
+                .ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        format!("missing pr-verifier for {project}"),
+                    )
+                })?;
+            assert_eq!(agent.definition.task, "verify");
+            assert_eq!(agent.key, AgentKey::project(project, "pr-verifier"));
+        }
+        // Not a legacy/global agent.
+        assert!(registry.lookup_legacy("pr-verifier").is_none());
+        Ok(())
+    }
+
+    /// #2175: an `extra_projects` entry that does not reference a known
+    /// project id is rejected at load time (same rule as `project`).
+    #[test]
+    fn config_rejects_unknown_extra_project() {
+        let config = config_from(
+            r#"
+working_dir = "/tmp/t"
+
+[nightwatch]
+
+[compound_review]
+schedule = "0 2 * * *"
+repo_path = "/tmp/repo"
+
+[[projects]]
+id = "alpha"
+working_dir = "/tmp/alpha"
+
+[[agents]]
+name = "pr-verifier"
+layer = "Growth"
+cli_tool = "echo"
+task = "verify"
+project = "alpha"
+extra_projects = ["does-not-exist"]
+"#,
+        )
+        .expect("config parses; validation is separate");
+        let result = config.validate();
+        assert!(
+            matches!(result, Err(OrchestratorError::UnknownAgentProject { .. })),
+            "unknown extra_projects id must be rejected by validate(), got {result:?}"
+        );
     }
 
     #[test]

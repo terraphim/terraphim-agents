@@ -3,6 +3,7 @@ use terraphim_orchestrator::{AgentDefinition, AgentLayer, ScheduleEvent, TimeSch
 
 fn make_agent(name: &str, layer: AgentLayer, schedule: Option<&str>) -> AgentDefinition {
     AgentDefinition {
+        extra_projects: Vec::new(),
         name: name.to_string(),
         layer,
         cli_tool: "echo".to_string(),

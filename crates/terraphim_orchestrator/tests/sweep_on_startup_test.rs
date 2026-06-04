@@ -58,6 +58,7 @@ fn isolated_config(
         // A single trivial agent; the sweep runs unconditionally in
         // `new` regardless of agent set.
         agents: vec![AgentDefinition {
+            extra_projects: Vec::new(),
             name: "noop".to_string(),
             layer: AgentLayer::Core,
             cli_tool: "echo".to_string(),

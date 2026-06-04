@@ -660,6 +660,7 @@ mod tests {
 
     fn make_agent(name: &str, schedule: Option<&str>, event_only: bool) -> AgentDefinition {
         AgentDefinition {
+            extra_projects: Vec::new(),
             name: name.to_string(),
             layer: AgentLayer::Core,
             cli_tool: "echo".to_string(),

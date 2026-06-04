@@ -105,6 +105,7 @@ fn test_config(working_dir: PathBuf) -> OrchestratorConfig {
         workflow: None,
         agents: vec![
             AgentDefinition {
+                extra_projects: Vec::new(),
                 name: "sentinel".to_string(),
                 layer: AgentLayer::Safety,
                 cli_tool: "echo".to_string(),
@@ -136,6 +137,7 @@ fn test_config(working_dir: PathBuf) -> OrchestratorConfig {
                 project: None,
             },
             AgentDefinition {
+                extra_projects: Vec::new(),
                 name: "sync".to_string(),
                 layer: AgentLayer::Core,
                 cli_tool: "echo".to_string(),
@@ -167,6 +169,7 @@ fn test_config(working_dir: PathBuf) -> OrchestratorConfig {
                 project: None,
             },
             AgentDefinition {
+                extra_projects: Vec::new(),
                 name: "reviewer".to_string(),
                 layer: AgentLayer::Growth,
                 cli_tool: "echo".to_string(),

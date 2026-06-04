@@ -163,6 +163,7 @@ mod tests {
 
     fn make_agent(name: &str, layer: AgentLayer, schedule: Option<&str>) -> AgentDefinition {
         AgentDefinition {
+            extra_projects: Vec::new(),
             name: name.to_string(),
             layer,
             cli_tool: "codex".to_string(),

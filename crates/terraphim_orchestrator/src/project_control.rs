@@ -132,6 +132,7 @@ mod tests {
 
     fn def_with_name(name: &str) -> AgentDefinition {
         AgentDefinition {
+            extra_projects: Vec::new(),
             name: name.to_string(),
             layer: AgentLayer::Core,
             cli_tool: "/bin/true".to_string(),

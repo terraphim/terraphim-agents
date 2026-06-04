@@ -244,6 +244,7 @@ impl TryFrom<&ProjectAdfConfig> for (Project, Vec<AgentDefinition>) {
                 })?;
 
                 Ok(AgentDefinition {
+                    extra_projects: Vec::new(),
                     name: ta.name.clone(),
                     layer,
                     cli_tool: ta.cli_tool.clone(),
