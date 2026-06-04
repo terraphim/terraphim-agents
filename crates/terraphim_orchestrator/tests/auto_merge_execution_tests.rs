@@ -24,14 +24,14 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
+use terraphim_orchestrator::config::PrDispatchConfig;
+use terraphim_orchestrator::pr_gate::{CommitStatusState, CommitStatusSummary};
 use terraphim_orchestrator::pr_poller::{
     AutoMergeExecutor, MergeOutcome, PrComment, PrSummary, PrTracker,
 };
 use terraphim_orchestrator::{
     AgentOrchestrator, CompoundReviewConfig, DispatchTask, NightwatchConfig, OrchestratorConfig,
 };
-use terraphim_orchestrator::config::PrDispatchConfig;
-use terraphim_orchestrator::pr_gate::{CommitStatusState, CommitStatusSummary};
 
 const PROJECT: &str = "alpha";
 
