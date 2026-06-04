@@ -1963,6 +1963,27 @@ task = "Run tests"
     }
 
     #[test]
+    fn test_config_parse_project_source() {
+        let toml_str = r#"
+working_dir = "/tmp/terraphim"
+
+[nightwatch]
+
+[compound_review]
+schedule = "0 2 * * *"
+repo_path = "/tmp/repo"
+
+[[project_sources]]
+id = "demo"
+root = "/tmp/demo"
+"#;
+        let config = OrchestratorConfig::from_toml(toml_str).unwrap();
+        assert_eq!(config.project_sources.len(), 1);
+        assert_eq!(config.project_sources[0].id, "demo");
+        assert_eq!(config.project_sources[0].root, PathBuf::from("/tmp/demo"));
+    }
+
+    #[test]
     fn test_config_parse_full() {
         let toml_str = r#"
 working_dir = "/Users/alex/projects/terraphim/terraphim-ai"
