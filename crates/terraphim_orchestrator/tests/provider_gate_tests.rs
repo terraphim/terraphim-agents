@@ -324,6 +324,7 @@ fn budget_aware_config(
 ) -> OrchestratorConfig {
     let worktree_root = working_dir.join(".worktrees");
     OrchestratorConfig {
+        project_sources: Vec::new(),
         working_dir: working_dir.clone(),
         nightwatch: NightwatchConfig::default(),
         compound_review: CompoundReviewConfig {

@@ -269,8 +269,10 @@ pub struct AgentOrchestrator {
     /// Key: agent name. Value: commit SHA.
     last_run_commits: HashMap<String, String>,
     /// Per-agent last cron fire timestamp to prevent re-triggering within same schedule window.
-    /// Key: agent name. Value: timestamp of last fire.
-    last_cron_fire: HashMap<String, chrono::DateTime<chrono::Utc>>,
+    /// Key: `(project, name)` so the same agent name running in multiple
+    /// projects (e.g. a repo-local `implementation-swarm` per repo) is deduped
+    /// independently. Value: timestamp of last fire.
+    last_cron_fire: HashMap<(String, String), chrono::DateTime<chrono::Utc>>,
     /// Last compound-review fire time, used to gate the compound schedule
     /// independently of `last_tick_time`. Mirrors the `last_cron_fire`
     /// pattern for per-agent crons. Without this cursor, if the
@@ -2042,15 +2044,16 @@ impl AgentOrchestrator {
             .insert(agent_name.to_string(), commit.to_string());
     }
 
-    /// Test helper: set last_cron_fire for a given agent.
+    /// Test helper: set last_cron_fire for a given (project, agent).
     #[doc(hidden)]
     pub fn set_last_cron_fire(
         &mut self,
+        project: &str,
         agent_name: &str,
         fire_time: chrono::DateTime<chrono::Utc>,
     ) {
         self.last_cron_fire
-            .insert(agent_name.to_string(), fire_time);
+            .insert((project.to_string(), agent_name.to_string()), fire_time);
     }
 
     /// Test helper: set last_tick_time for synthetic time testing.

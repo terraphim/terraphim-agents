@@ -38,8 +38,10 @@ impl AgentOrchestrator {
                 if next_fire > now {
                     return None;
                 }
-                // Skip if agent already fired at this schedule occurrence
-                if let Some(last_fire) = self.last_cron_fire.get(&def.name) {
+                // Skip if agent already fired at this schedule occurrence.
+                // Keyed by (project, name) so a same-named agent in another
+                // project (repo-local implementation-swarm) dedups separately.
+                if let Some(last_fire) = self.last_cron_fire.get(&crate::agent_key(def)) {
                     if next_fire <= *last_fire {
                         return None;
                     }
@@ -51,7 +53,9 @@ impl AgentOrchestrator {
         for (def, fire_time) in to_spawn {
             info!(agent = %def.name, fire_time = %fire_time, "cron schedule fired");
             // Record fire time before spawning to prevent rapid re-trigger
-            self.last_cron_fire.insert(def.name.clone(), fire_time);
+            // (keyed by (project, name); see check_cron_schedules filter).
+            self.last_cron_fire
+                .insert(crate::agent_key(&def), fire_time);
             if let Err(e) = self.spawn_agent(&def).await {
                 error!(agent = %def.name, error = %e, "cron spawn failed");
             }

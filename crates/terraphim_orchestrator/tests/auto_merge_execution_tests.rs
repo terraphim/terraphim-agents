@@ -38,6 +38,7 @@ const PROJECT: &str = "alpha";
 fn minimal_config(working_dir: PathBuf) -> OrchestratorConfig {
     let worktree_root = working_dir.join(".worktrees");
     OrchestratorConfig {
+        project_sources: Vec::new(),
         working_dir,
         nightwatch: NightwatchConfig::default(),
         compound_review: CompoundReviewConfig {

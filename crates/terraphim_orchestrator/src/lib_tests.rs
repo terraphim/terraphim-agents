@@ -18,6 +18,7 @@ fn project_key(project: &str, name: &str) -> (String, String) {
 
 fn test_config() -> OrchestratorConfig {
     OrchestratorConfig {
+        project_sources: Vec::new(),
         working_dir: std::path::PathBuf::from("/tmp/test-orchestrator"),
         nightwatch: NightwatchConfig::default(),
         compound_review: CompoundReviewConfig {
@@ -526,6 +527,7 @@ fn test_load_skill_chain_content_falls_back_to_home_skill_roots() {
 /// Helper: create a config with a single Safety echo agent and short cooldown.
 fn test_config_fast_lifecycle() -> OrchestratorConfig {
     OrchestratorConfig {
+        project_sources: Vec::new(),
         working_dir: std::path::PathBuf::from("/tmp"),
         nightwatch: NightwatchConfig::default(),
         compound_review: CompoundReviewConfig {
@@ -1578,6 +1580,7 @@ fn review_pr_config(cli_tool: &str) -> (OrchestratorConfig, TempDir) {
     let tmp = TempDir::new().unwrap();
     let working_dir = tmp.path().to_path_buf();
     let config = OrchestratorConfig {
+        project_sources: Vec::new(),
         working_dir: working_dir.clone(),
         nightwatch: NightwatchConfig::default(),
         compound_review: CompoundReviewConfig {
@@ -3984,5 +3987,73 @@ async fn test_mutating_agent_fails_closed_when_worktree_creation_fails() {
     assert!(
         !orch.active_agents.contains_key(&legacy_key("echo-safety")),
         "agent must not spawn in the shared checkout after worktree failure"
+    );
+}
+
+/// Repo-local agents: the same agent name in two projects (e.g. a per-repo
+/// `implementation-swarm`) must fire and dedup INDEPENDENTLY, since
+/// `last_cron_fire` is now keyed by `(project, name)`. Suppressing one
+/// project's worker must not suppress the other's.
+#[tokio::test]
+async fn cron_dedup_and_fire_are_per_project() {
+    let tmp = TempDir::new().unwrap();
+    let wd = tmp.path().display();
+    let toml = format!(
+        r#"
+working_dir = "{wd}"
+disk_usage_threshold = 100
+
+[nightwatch]
+
+[compound_review]
+schedule = "0 2 * * *"
+repo_path = "{wd}"
+
+[[projects]]
+id = "alpha"
+working_dir = "{wd}"
+
+[[projects]]
+id = "beta"
+working_dir = "{wd}"
+
+[[agents]]
+name = "worker"
+layer = "Core"
+cli_tool = "echo"
+task = "hi"
+schedule = "0 * * * *"
+project = "alpha"
+
+[[agents]]
+name = "worker"
+layer = "Core"
+cli_tool = "echo"
+task = "hi"
+schedule = "0 * * * *"
+project = "beta"
+"#
+    );
+    let config = OrchestratorConfig::from_toml(&toml).unwrap();
+    let mut orch = AgentOrchestrator::new(config).unwrap();
+
+    // Plant last_tick 2h ago so an occurrence of "0 * * * *" is due now.
+    let now = chrono::Utc::now();
+    orch.set_last_tick_time(now - chrono::Duration::hours(2));
+    // Suppress ONLY alpha/worker via its per-project key.
+    orch.set_last_cron_fire("alpha", "worker", now);
+
+    orch.check_cron_schedules().await;
+
+    assert!(
+        orch.active_agents
+            .contains_key(&project_key("beta", "worker")),
+        "beta/worker should fire -- its (project,name) key was not suppressed"
+    );
+    assert!(
+        !orch
+            .active_agents
+            .contains_key(&project_key("alpha", "worker")),
+        "alpha/worker must stay suppressed by its own per-project last_cron_fire"
     );
 }

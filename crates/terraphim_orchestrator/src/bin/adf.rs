@@ -272,6 +272,7 @@ fn run_agent(sub_args: Vec<String>) -> ExitCode {
             };
 
             let mut config = OrchestratorConfig {
+                project_sources: Vec::new(),
                 working_dir,
                 nightwatch,
                 compound_review,
@@ -376,6 +377,7 @@ fn run_agent(sub_args: Vec<String>) -> ExitCode {
             };
 
             let mut config = OrchestratorConfig {
+                project_sources: Vec::new(),
                 working_dir,
                 nightwatch,
                 compound_review,
@@ -495,6 +497,7 @@ fn run_local_check(cwd: PathBuf) -> ExitCode {
     };
 
     let mut config = OrchestratorConfig {
+        project_sources: Vec::new(),
         working_dir,
         nightwatch,
         compound_review,
@@ -611,6 +614,7 @@ async fn run_local_agent(agent_name: &str, cwd: PathBuf) -> ExitCode {
     };
 
     let mut config = OrchestratorConfig {
+        project_sources: Vec::new(),
         working_dir,
         nightwatch,
         compound_review,

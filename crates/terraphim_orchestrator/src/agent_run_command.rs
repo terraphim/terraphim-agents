@@ -732,6 +732,7 @@ mod tests {
     fn test_config(agents: Vec<AgentDefinition>) -> OrchestratorConfig {
         let tmp = TempDir::new().unwrap();
         OrchestratorConfig {
+            project_sources: Vec::new(),
             working_dir: tmp.path().to_path_buf(),
             nightwatch: Default::default(),
             compound_review: Default::default(),
