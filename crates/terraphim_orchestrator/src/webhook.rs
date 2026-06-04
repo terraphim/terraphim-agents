@@ -455,9 +455,14 @@ pub async fn handle_pull_request_event(state: &WebhookState, body: &[u8]) -> Sta
     let action = payload.action.as_str();
 
     // Only enqueue for review-triggering actions on non-draft PRs.
+    // Gitea emits `synchronized` (past tense) on a new push to the PR head --
+    // NOT `synchronize`. Matching only the latter meant PR updates were
+    // silently skipped, so verdict agents never re-ran on the new head and an
+    // enforced PR could wedge (the new SHA never gets its required adf/*
+    // statuses). Accept both spellings for safety (#2175).
     let is_review_action = matches!(
         action,
-        "opened" | "synchronize" | "reopened" | "ready_for_review"
+        "opened" | "synchronize" | "synchronized" | "reopened" | "ready_for_review"
     );
 
     if !is_review_action || payload.pull_request.draft {
@@ -774,6 +779,72 @@ mod tests {
                     30005
                 ),
             ]
+        );
+    }
+
+    /// #2175 regression: Gitea emits `synchronized` (not `synchronize`) on a
+    /// push to the PR head. The handler must treat it as a review action and
+    /// enqueue a ReviewPr, otherwise verdict agents never re-run on the new
+    /// head and an enforced PR wedges.
+    #[tokio::test]
+    async fn pull_request_synchronized_enqueues_review() {
+        for action in ["synchronized", "synchronize", "opened", "reopened"] {
+            let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+            let state = WebhookState {
+                agent_names: vec![],
+                persona_registry: std::sync::Arc::new(PersonaRegistry::new()),
+                dispatch_tx: tx,
+                secret: None,
+                project_by_repo: std::collections::HashMap::new(),
+            };
+            let body = format!(
+                r#"{{"action":"{action}","number":42,
+                    "pull_request":{{
+                        "head":{{"sha":"abc123","ref":"task/x"}},
+                        "base":{{"sha":"def456","ref":"main"}},
+                        "user":{{"login":"root"}},
+                        "title":"t","draft":false,"additions":3,"deletions":1}},
+                    "repository":{{"full_name":"terraphim/terraphim-agents"}}}}"#
+            );
+            let status = handle_pull_request_event(&state, body.as_bytes()).await;
+            assert_eq!(
+                status,
+                StatusCode::ACCEPTED,
+                "action {action} must be accepted"
+            );
+            let dispatch = rx.try_recv().expect("a ReviewPr must be enqueued");
+            match dispatch {
+                WebhookDispatch::ReviewPr {
+                    project, pr_number, ..
+                } => {
+                    assert_eq!(project, "terraphim-agents");
+                    assert_eq!(pr_number, 42);
+                }
+                other => panic!("expected ReviewPr for {action}, got {other:?}"),
+            }
+        }
+    }
+
+    /// A non-review action (e.g. `closed`) must NOT enqueue a ReviewPr.
+    #[tokio::test]
+    async fn pull_request_closed_is_skipped() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let state = WebhookState {
+            agent_names: vec![],
+            persona_registry: std::sync::Arc::new(PersonaRegistry::new()),
+            dispatch_tx: tx,
+            secret: None,
+            project_by_repo: std::collections::HashMap::new(),
+        };
+        let body = br#"{"action":"closed","number":42,
+            "pull_request":{"head":{"sha":"abc","ref":"x"},"base":{"sha":"d","ref":"main"},
+            "user":{"login":"root"},"title":"t","draft":false,"additions":1,"deletions":0},
+            "repository":{"full_name":"terraphim/terraphim-agents"}}"#;
+        let status = handle_pull_request_event(&state, body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            rx.try_recv().is_err(),
+            "closed action must not enqueue a dispatch"
         );
     }
 }
