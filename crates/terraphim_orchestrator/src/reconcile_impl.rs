@@ -1154,8 +1154,21 @@ impl AgentOrchestrator {
                 .map(|p| p.working_dir.as_path())
                 .unwrap_or(&self.config.working_dir);
             let commit_dir = worktree_path.as_deref().unwrap_or(project_repo);
+            // #2199: review/CI-tier agents dispatched with a commit-status
+            // verdict (pr-reviewer/pr-validator/pr-verifier, build-runner) are
+            // read-only -- they post a status, not code. Auto-committing their
+            // working tree pollutes the project checkout and diverges `main`
+            // (it broke ff-deploys; see Gitea #2199). Code-writing agents have
+            // no `commit_status_post`, so this gate leaves them unaffected.
             if status.success() {
-                self.try_commit_agent_work(&name, commit_dir).await;
+                if dispatch_is_read_only(&commit_status_post) {
+                    debug!(
+                        agent = %name,
+                        "skipping auto-commit: read-only verdict/CI dispatch (#2199)"
+                    );
+                } else {
+                    self.try_commit_agent_work(&name, commit_dir).await;
+                }
             }
 
             // Clean up the worktree after committing
@@ -1428,5 +1441,33 @@ Remove the pause flag once the underlying failure is resolved:\n\n\
                 error!(agent = %def.name, error = %e, "failed to restart safety agent");
             }
         }
+    }
+}
+
+/// #2199: decide whether an exited agent's working tree should be
+/// auto-committed. Agents dispatched with a commit-status verdict context
+/// (`commit_status_post` set -- pr-reviewer/pr-validator/pr-verifier and
+/// build-runner) are review/CI tier and must NOT auto-commit; code-writing
+/// agents (e.g. implementation-swarm) carry no `commit_status_post`.
+fn dispatch_is_read_only(commit_status_post: &Option<(String, String)>) -> bool {
+    commit_status_post.is_some()
+}
+
+#[cfg(test)]
+mod auto_commit_gate_tests {
+    use super::dispatch_is_read_only;
+
+    #[test]
+    fn read_only_when_commit_status_present() {
+        // Verdict/CI agents carry a (head_sha, context) commit-status post.
+        let verdict = Some(("abc123".to_string(), "adf/validation".to_string()));
+        assert!(dispatch_is_read_only(&verdict));
+    }
+
+    #[test]
+    fn writable_when_no_commit_status() {
+        // Code-writing agents (implementation-swarm) post no commit status.
+        let implementation: Option<(String, String)> = None;
+        assert!(!dispatch_is_read_only(&implementation));
     }
 }
