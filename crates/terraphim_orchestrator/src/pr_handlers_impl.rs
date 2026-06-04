@@ -114,7 +114,7 @@ impl AgentOrchestrator {
         // Look up the agent for this project. Missing entries in the
         // fan-out list must skip silently (no `pending` posted) — a
         // hung pending would block the PR forever.
-        let def = match self
+        let mut def = match self
             .agent_registry
             .lookup_project(project.as_str(), agent_name)
         {
@@ -129,6 +129,16 @@ impl AgentOrchestrator {
                 return Ok(false);
             }
         };
+
+        // #2175 multi-repo: a shared verdict agent (home project terraphim-ai,
+        // registered for polyrepos via `extra_projects`) must run against the
+        // PR's project, not its home project. Re-point the cloned def at the PR
+        // project so working-dir, GITEA_OWNER/REPO/token env, the agent key,
+        // and the stored definition all resolve to the PR's repo. No-op when
+        // the agent is already scoped to this project.
+        if def.project.as_deref() != Some(project.as_str()) {
+            def.project = Some(project.clone());
+        }
 
         // === STATIC ALLOW-LIST GATE (pre-routing) ===
         // Belt-and-braces: the load-time config validator rejects banned
@@ -569,6 +579,9 @@ impl AgentOrchestrator {
         context: &str,
         description: &str,
     ) {
+        // Resolve the PR's own repo first (owned), so the mutable tracker
+        // borrow below does not conflict (#2175 multi-repo).
+        let proj_owner_repo = self.config.gitea_owner_repo_for_project(project);
         let tracker = match self.get_or_init_pre_check_tracker() {
             Some(t) => t,
             None => {
@@ -581,8 +594,8 @@ impl AgentOrchestrator {
                 return;
             }
         };
-        let owner = tracker.owner().to_string();
-        let repo = tracker.repo().to_string();
+        let (owner, repo) = proj_owner_repo
+            .unwrap_or_else(|| (tracker.owner().to_string(), tracker.repo().to_string()));
         let result = tracker
             .set_commit_status(
                 &owner,
@@ -622,7 +635,13 @@ impl AgentOrchestrator {
         context: &str,
         state: terraphim_tracker::StatusState,
         description: &str,
+        project: Option<&str>,
     ) {
+        // Route to the PR's own repo when the dispatching agent carried a
+        // project with a gitea config (#2175 multi-repo); otherwise fall back
+        // to the global workflow tracker's repo. Resolve before the mutable
+        // tracker borrow to avoid a conflict.
+        let proj_owner_repo = project.and_then(|p| self.config.gitea_owner_repo_for_project(p));
         let tracker = match self.get_or_init_pre_check_tracker() {
             Some(t) => t,
             None => {
@@ -633,8 +652,8 @@ impl AgentOrchestrator {
                 return;
             }
         };
-        let owner = tracker.owner().to_string();
-        let repo = tracker.repo().to_string();
+        let (owner, repo) = proj_owner_repo
+            .unwrap_or_else(|| (tracker.owner().to_string(), tracker.repo().to_string()));
         match tracker
             .set_commit_status(&owner, &repo, head_sha, state, context, description, None)
             .await
