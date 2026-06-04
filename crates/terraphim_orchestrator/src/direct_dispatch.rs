@@ -603,6 +603,7 @@ mod tests {
     #[test]
     fn test_direct_dispatch_agent_index_bare_agent() {
         let agents = vec![crate::config::AgentDefinition {
+            extra_projects: Vec::new(),
             name: "meta-learning".to_string(),
             layer: crate::config::AgentLayer::Growth,
             cli_tool: "claude".to_string(),
@@ -639,6 +640,7 @@ mod tests {
     #[test]
     fn test_direct_dispatch_agent_index_qualified_agent() {
         let agents = vec![crate::config::AgentDefinition {
+            extra_projects: Vec::new(),
             name: "build-runner".to_string(),
             layer: crate::config::AgentLayer::Core,
             cli_tool: "claude".to_string(),

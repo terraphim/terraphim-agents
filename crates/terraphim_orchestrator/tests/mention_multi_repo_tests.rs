@@ -19,6 +19,7 @@ const LEGACY: &str = "__global__";
 
 fn agent(name: &str, project: Option<&str>) -> AgentDefinition {
     AgentDefinition {
+        extra_projects: Vec::new(),
         name: name.to_string(),
         layer: AgentLayer::Growth,
         cli_tool: "echo".to_string(),

@@ -19,6 +19,7 @@ use terraphim_orchestrator::{
 
 fn project_agent(name: &str, project: Option<&str>) -> AgentDefinition {
     AgentDefinition {
+        extra_projects: Vec::new(),
         name: name.to_string(),
         layer: AgentLayer::Core,
         cli_tool: "/bin/true".to_string(),

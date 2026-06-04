@@ -807,6 +807,13 @@ pub struct AgentDefinition {
     /// rejected at load time.
     #[serde(default)]
     pub project: Option<String>,
+    /// Additional project ids this agent is also registered for, beyond
+    /// [`project`]. Lets one agent definition (e.g. a shared verdict agent)
+    /// serve multiple projects without duplicating its template per project
+    /// (#2175). Each entry must reference a known `Project.id`. Only valid in
+    /// multi-project mode (when `project` is `Some`). Default: empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_projects: Vec<String>,
     /// Enable evolution tracking for this agent (requires `evolution` feature
     /// and top-level `evolution.enabled = true`). Default: false.
     #[serde(default)]
@@ -1681,6 +1688,26 @@ impl OrchestratorConfig {
                     });
                 }
                 (None, false) => {}
+            }
+
+            // `extra_projects` (#2175) is only meaningful in multi-project mode
+            // and each entry must reference a known project id, same as
+            // `project`. A legacy/global agent must not set it.
+            if !agent.extra_projects.is_empty() {
+                if agent.project.is_none() {
+                    return Err(crate::error::OrchestratorError::MixedProjectMode {
+                        kind: "agent",
+                        name: agent.name.clone(),
+                    });
+                }
+                for pid in &agent.extra_projects {
+                    if !seen_ids.contains(pid.as_str()) {
+                        return Err(crate::error::OrchestratorError::UnknownAgentProject {
+                            agent: agent.name.clone(),
+                            project: pid.clone(),
+                        });
+                    }
+                }
             }
         }
 

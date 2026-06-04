@@ -303,6 +303,7 @@ impl FlowExecutor {
 
         // Create an AgentDefinition from the step
         let agent_def = AgentDefinition {
+            extra_projects: Vec::new(),
             name: format!("flow-{}-{}", flow.name, step.name),
             layer: AgentLayer::Core,
             cli_tool: cli_tool.clone(),

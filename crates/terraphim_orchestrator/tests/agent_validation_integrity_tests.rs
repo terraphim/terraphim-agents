@@ -60,6 +60,7 @@ fn make_agent(
     event_only: bool,
 ) -> AgentDefinition {
     AgentDefinition {
+        extra_projects: Vec::new(),
         name: name.to_string(),
         layer,
         cli_tool: "echo".to_string(),

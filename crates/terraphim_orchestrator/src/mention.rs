@@ -584,6 +584,7 @@ mod tests {
 
     fn test_agent_default() -> AgentDefinition {
         AgentDefinition {
+            extra_projects: Vec::new(),
             name: String::new(),
             layer: AgentLayer::Growth,
             cli_tool: "echo".to_string(),
@@ -617,18 +618,21 @@ mod tests {
     fn test_agents() -> Vec<AgentDefinition> {
         vec![
             AgentDefinition {
+                extra_projects: Vec::new(),
                 name: "security-sentinel".into(),
                 persona: Some("Vigil".into()),
                 capabilities: vec!["security".into(), "audit".into(), "vulnerability".into()],
                 ..test_agent_default()
             },
             AgentDefinition {
+                extra_projects: Vec::new(),
                 name: "compliance-watchdog".into(),
                 persona: Some("Vigil".into()),
                 capabilities: vec!["compliance".into(), "license".into(), "gdpr".into()],
                 ..test_agent_default()
             },
             AgentDefinition {
+                extra_projects: Vec::new(),
                 name: "spec-validator".into(),
                 persona: Some("Carthos".into()),
                 capabilities: vec![
@@ -639,6 +643,7 @@ mod tests {
                 ..test_agent_default()
             },
             AgentDefinition {
+                extra_projects: Vec::new(),
                 name: "product-development".into(),
                 persona: Some("Carthos".into()),
                 capabilities: vec![

@@ -343,6 +343,7 @@ mod tests {
 
     fn agent(name: &str, project: Option<&str>) -> AgentDefinition {
         AgentDefinition {
+            extra_projects: Vec::new(),
             name: name.to_string(),
             layer: AgentLayer::Core,
             cli_tool: "echo".to_string(),

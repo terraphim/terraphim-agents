@@ -36,6 +36,7 @@ fn test_config() -> OrchestratorConfig {
         workflow: None,
         agents: vec![
             AgentDefinition {
+                extra_projects: Vec::new(),
                 name: "sentinel".to_string(),
                 layer: AgentLayer::Safety,
                 cli_tool: "echo".to_string(),
@@ -67,6 +68,7 @@ fn test_config() -> OrchestratorConfig {
                 project: None,
             },
             AgentDefinition {
+                extra_projects: Vec::new(),
                 name: "sync".to_string(),
                 layer: AgentLayer::Core,
                 cli_tool: "echo".to_string(),
@@ -200,6 +202,7 @@ async fn test_direct_dispatch_config_starts_socket_listener() {
 async fn test_handle_direct_dispatch_spawns_agent_without_mentions() {
     let mut config = test_config();
     config.agents = vec![AgentDefinition {
+        extra_projects: Vec::new(),
         name: "echo-agent".to_string(),
         layer: AgentLayer::Core,
         cli_tool: "echo".to_string(),
@@ -254,6 +257,7 @@ async fn test_handle_direct_dispatch_spawns_agent_without_mentions() {
 async fn test_handle_direct_dispatch_rejects_disabled_agent() {
     let mut config = test_config();
     config.agents = vec![AgentDefinition {
+        extra_projects: Vec::new(),
         name: "disabled-agent".to_string(),
         layer: AgentLayer::Core,
         cli_tool: "echo".to_string(),
@@ -539,6 +543,7 @@ fn test_config_fast_lifecycle() -> OrchestratorConfig {
         },
         workflow: None,
         agents: vec![AgentDefinition {
+            extra_projects: Vec::new(),
             name: "echo-safety".to_string(),
             layer: AgentLayer::Safety,
             cli_tool: "echo".to_string(),
@@ -662,6 +667,7 @@ async fn test_safety_agent_restarts_after_cooldown() {
 async fn test_core_agent_no_auto_restart() {
     let mut config = test_config_fast_lifecycle();
     config.agents = vec![AgentDefinition {
+        extra_projects: Vec::new(),
         name: "echo-core".to_string(),
         layer: AgentLayer::Core,
         cli_tool: "echo".to_string(),
@@ -872,6 +878,7 @@ async fn test_spawn_agent_with_persona_composes_prompt() {
     // Use cat (not echo) because persona_found=true triggers stdin delivery.
     // cat reads stdin before exiting, avoiding broken pipe under parallel load.
     config.agents = vec![AgentDefinition {
+        extra_projects: Vec::new(),
         name: "persona-agent".to_string(),
         layer: AgentLayer::Safety,
         cli_tool: "cat".to_string(),
@@ -967,6 +974,7 @@ async fn test_spawn_agent_persona_not_found_graceful() {
 
     // Add an agent with a non-existent persona
     config.agents = vec![AgentDefinition {
+        extra_projects: Vec::new(),
         name: "unknown-persona-agent".to_string(),
         layer: AgentLayer::Safety,
         cli_tool: "echo".to_string(),
@@ -1310,6 +1318,7 @@ async fn test_wall_clock_timeout_kills_agent() {
     let mut config = test_config_fast_lifecycle();
     // Use sleep agent with 1-second timeout
     config.agents = vec![AgentDefinition {
+        extra_projects: Vec::new(),
         name: "timeout-test".to_string(),
         layer: AgentLayer::Core,
         cli_tool: "sleep".to_string(),
@@ -1483,6 +1492,7 @@ fn test_sanitise_for_body_escapes_markdown_chars() {
 async fn test_spawn_agent_skips_when_budget_exhausted() {
     let mut config = test_config_fast_lifecycle();
     config.agents = vec![AgentDefinition {
+        extra_projects: Vec::new(),
         name: "broke-agent".to_string(),
         layer: AgentLayer::Safety,
         cli_tool: "echo".to_string(),
@@ -1585,6 +1595,7 @@ fn review_pr_config(cli_tool: &str) -> (OrchestratorConfig, TempDir) {
         },
         workflow: None,
         agents: vec![AgentDefinition {
+            extra_projects: Vec::new(),
             name: "pr-reviewer".to_string(),
             layer: AgentLayer::Safety,
             cli_tool: cli_tool.to_string(),
@@ -1890,6 +1901,7 @@ async fn reviewpr_dispatch_sets_env_vars() {
 fn review_pr_config_with_fanout(cli_tool: &str) -> (OrchestratorConfig, TempDir) {
     let (mut config, tmp) = review_pr_config(cli_tool);
     config.agents.push(AgentDefinition {
+        extra_projects: Vec::new(),
         name: "build-runner".to_string(),
         layer: AgentLayer::Growth,
         cli_tool: cli_tool.to_string(),
@@ -2387,6 +2399,7 @@ async fn handle_review_pr_skipped_agent_does_not_post_pending() {
 fn review_pr_config_with_spec_fanout(cli_tool: &str) -> (OrchestratorConfig, TempDir) {
     let (mut config, tmp) = review_pr_config_with_fanout(cli_tool);
     config.agents.push(AgentDefinition {
+        extra_projects: Vec::new(),
         name: "pr-spec-validator".to_string(),
         layer: AgentLayer::Safety,
         cli_tool: cli_tool.to_string(),
@@ -2739,6 +2752,7 @@ async fn test_render_lessons_section_with_learnings() {
 fn review_pr_config_with_test_fanout(cli_tool: &str) -> (OrchestratorConfig, TempDir) {
     let (mut config, tmp) = review_pr_config_with_fanout(cli_tool);
     config.agents.push(AgentDefinition {
+        extra_projects: Vec::new(),
         name: "pr-test-guardian".to_string(),
         layer: AgentLayer::Growth,
         cli_tool: cli_tool.to_string(),
@@ -3044,6 +3058,7 @@ async fn handle_review_pr_test_guardian_skipped_does_not_post_pending() {
 fn review_pr_config_with_compliance_fanout(cli_tool: &str) -> (OrchestratorConfig, TempDir) {
     let (mut config, tmp) = review_pr_config(cli_tool);
     config.agents.push(AgentDefinition {
+        extra_projects: Vec::new(),
         name: "pr-compliance-watchdog".to_string(),
         layer: AgentLayer::Growth,
         cli_tool: cli_tool.to_string(),
@@ -3334,6 +3349,7 @@ async fn handle_review_pr_compliance_watchdog_skipped_does_not_post_pending() {
 fn review_pr_config_with_security_fanout(cli_tool: &str) -> (OrchestratorConfig, TempDir) {
     let (mut config, tmp) = review_pr_config_with_fanout(cli_tool);
     config.agents.push(AgentDefinition {
+        extra_projects: Vec::new(),
         name: "pr-security-sentinel".to_string(),
         layer: AgentLayer::Safety,
         cli_tool: cli_tool.to_string(),
@@ -3638,6 +3654,7 @@ async fn test_handle_webhook_dispatch_rejects_event_only_agent() {
     let mut config = test_config();
     // Replace the test fixture agents with a single event_only agent.
     config.agents = vec![AgentDefinition {
+        extra_projects: Vec::new(),
         name: "build-runner".to_string(),
         layer: AgentLayer::Growth,
         cli_tool: "/bin/bash".to_string(),
@@ -3697,6 +3714,7 @@ async fn test_handle_webhook_dispatch_rejects_event_only_agent() {
 async fn test_handle_webhook_dispatch_rejects_event_only_persona() {
     let mut config = test_config();
     config.agents = vec![AgentDefinition {
+        extra_projects: Vec::new(),
         name: "build-runner".to_string(),
         layer: AgentLayer::Growth,
         cli_tool: "/bin/bash".to_string(),
@@ -3757,6 +3775,7 @@ async fn test_handle_webhook_dispatch_rejects_event_only_persona() {
 #[test]
 fn test_post_exit_guard_invariant_event_only_with_gitea_issue() {
     let def = AgentDefinition {
+        extra_projects: Vec::new(),
         name: "build-runner".to_string(),
         layer: AgentLayer::Growth,
         cli_tool: "/bin/bash".to_string(),

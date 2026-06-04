@@ -285,6 +285,7 @@ async fn routing_drops_provider_budget_exhausted_candidate() {
 
 fn agent_with_model(name: &str, model: &str) -> AgentDefinition {
     AgentDefinition {
+        extra_projects: Vec::new(),
         name: name.to_string(),
         layer: AgentLayer::Core,
         cli_tool: "echo".to_string(),

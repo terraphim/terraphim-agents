@@ -168,6 +168,7 @@ mod tests {
 
     fn test_agent(name: &str, layer: AgentLayer) -> AgentDefinition {
         AgentDefinition {
+            extra_projects: Vec::new(),
             name: name.into(),
             layer,
             cli_tool: "echo".into(),
