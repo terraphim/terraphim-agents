@@ -422,6 +422,51 @@ impl AgentOrchestrator {
             return Ok(());
         }
 
+        // 1b. Re-verify required status checks against the LIVE head right
+        // before merging (#2174). The head-SHA re-check above catches a new
+        // push, but a *same-SHA* status regression -- a required check flipping
+        // away from success between the verdict poll and now -- must also block.
+        // No-op when the project has no required contexts (empty -> ReadyForPolicy).
+        let required_contexts = self.config.required_merge_contexts_for_project(&project);
+        if !required_contexts.is_empty() {
+            let head_statuses = match tracker
+                .list_head_commit_statuses(pr_number, &live.head_sha)
+                .await
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    warn!(
+                        pr_number,
+                        project = %project,
+                        head = %live.head_sha,
+                        error = %e,
+                        "AutoMerge skipped: failed to re-fetch head statuses before merge (fail-safe; not merging)"
+                    );
+                    return Ok(());
+                }
+            };
+            let snapshot = crate::pr_gate::PrGateSnapshot {
+                pr_number,
+                head_sha: live.head_sha.clone(),
+                base_branch: live.base_ref.clone(),
+                required_contexts: required_contexts.clone(),
+                head_statuses,
+                now_unix: 0,
+            };
+            if !matches!(
+                crate::pr_gate::reconcile_pr_gate(&snapshot),
+                crate::pr_gate::PrGateDecision::ReadyForPolicy
+            ) {
+                info!(
+                    pr_number,
+                    project = %project,
+                    head = %live.head_sha,
+                    "AutoMerge aborted: required status check(s) no longer green at merge time (#2174)"
+                );
+                return Ok(());
+            }
+        }
+
         // 2. Merge.
         match tracker.merge_pr(pr_number).await {
             Ok(outcome) => {
