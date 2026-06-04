@@ -376,6 +376,7 @@ mod tests {
 
     fn config(working_dir: &std::path::Path) -> OrchestratorConfig {
         OrchestratorConfig {
+            project_sources: Vec::new(),
             working_dir: working_dir.to_path_buf(),
             nightwatch: NightwatchConfig::default(),
             compound_review: CompoundReviewConfig {

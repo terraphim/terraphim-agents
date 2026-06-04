@@ -39,6 +39,7 @@ fn isolated_config(
     worktree_root: PathBuf,
 ) -> OrchestratorConfig {
     OrchestratorConfig {
+        project_sources: Vec::new(),
         working_dir,
         nightwatch: NightwatchConfig::default(),
         compound_review: CompoundReviewConfig {

@@ -575,6 +575,7 @@ context = "adf/build"
         };
 
         let mut config = crate::config::OrchestratorConfig {
+            project_sources: Vec::new(),
             working_dir: adf.discovered_path.parent().unwrap().to_path_buf(),
             nightwatch,
             compound_review,

@@ -73,6 +73,28 @@ pub struct Project {
     pub max_concurrent_mention_agents: Option<usize>,
 }
 
+/// A repository whose AGENTS are defined in its own repo-local
+/// `.terraphim/adf.toml`, loaded into the fleet at startup so agents live with
+/// the repo they serve.
+///
+/// The project itself (working_dir, and crucially its `gitea` owner/repo/token)
+/// must still be declared centrally via `[[projects]]` -- secrets never live in
+/// a source repo. A source only contributes agents, attached to the existing
+/// project `id`.
+///
+/// TRUST: a source repo's agent task scripts execute on the orchestrator host
+/// with its environment. Repo write access therefore becomes host code
+/// execution -- only first-party, write-controlled repos may be sources.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectSource {
+    /// Project id; must match a declared `[[projects]].id` and the
+    /// `project_id` in the repo's `.terraphim/adf.toml`.
+    pub id: String,
+    /// Filesystem root of the repo checkout (the orchestrator looks for
+    /// `<root>/.terraphim/adf.toml`).
+    pub root: PathBuf,
+}
+
 /// Top-level orchestrator configuration (parsed from TOML).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrchestratorConfig {
@@ -152,6 +174,12 @@ pub struct OrchestratorConfig {
     /// to the base config file's parent directory.
     #[serde(default)]
     pub include: Vec<String>,
+    /// Repo-local agent sources. Each lists a project `id` (declared in
+    /// `projects`) and a checkout `root`; the orchestrator loads
+    /// `<root>/.terraphim/adf.toml` at startup and attaches its agents to that
+    /// project. Empty = no repo-local agents. See [`ProjectSource`].
+    #[serde(default)]
+    pub project_sources: Vec<ProjectSource>,
     /// Per-provider spend caps for hour / day tumbling UTC windows.
     /// Empty means no provider-level budget gating.
     #[serde(default)]
@@ -1545,6 +1573,8 @@ impl OrchestratorConfig {
         let mut config = Self::from_toml(&content)?;
 
         if config.include.is_empty() {
+            // No includes, but repo-local agent sources may still be declared.
+            config.merge_project_sources()?;
             return Ok(config);
         }
 
@@ -1608,7 +1638,66 @@ impl OrchestratorConfig {
         // show what was merged.
         config.include = patterns;
 
+        // Repo-local agents are merged AFTER includes so the central
+        // `[[projects]]` (with gitea/token) they attach to already exist.
+        config.merge_project_sources()?;
+
         Ok(config)
+    }
+
+    /// Load each `project_sources` entry's repo-local `.terraphim/adf.toml`
+    /// (via [`ProjectAdfConfig`]) and attach its agents to the already-declared
+    /// project of the same id. The project (with its gitea/token) must exist
+    /// centrally -- a source contributes agents only, never secrets. Skips a
+    /// source whose repo has no `.terraphim/adf.toml` (warns). Rejects an
+    /// id/project_id mismatch, a missing project declaration, or a duplicate
+    /// `(project, name)` agent.
+    fn merge_project_sources(&mut self) -> Result<(), crate::error::OrchestratorError> {
+        use crate::error::OrchestratorError;
+        let sources = std::mem::take(&mut self.project_sources);
+        for source in &sources {
+            let adf = match crate::ProjectAdfConfig::discover_and_load(&source.root)? {
+                Some(a) => a,
+                None => {
+                    tracing::warn!(
+                        source = %source.id,
+                        root = %source.root.display(),
+                        "project_source has no .terraphim/adf.toml; skipping"
+                    );
+                    continue;
+                }
+            };
+            if adf.project_id != source.id {
+                return Err(OrchestratorError::Config(format!(
+                    "project_source '{}' at {} declares project_id '{}' (mismatch)",
+                    source.id,
+                    source.root.display(),
+                    adf.project_id
+                )));
+            }
+            // The project (with gitea/token) must be declared centrally.
+            if !self.projects.iter().any(|p| p.id == source.id) {
+                return Err(OrchestratorError::Config(format!(
+                    "project_source '{}' has no [[projects]] declaration (needed for gitea/token)",
+                    source.id
+                )));
+            }
+            let (_synth_project, agents): (Project, Vec<AgentDefinition>) = (&adf).try_into()?;
+            for agent in agents {
+                let dup = self.agents.iter().any(|x| {
+                    x.name == agent.name && x.project.as_deref() == agent.project.as_deref()
+                });
+                if dup {
+                    return Err(OrchestratorError::Config(format!(
+                        "duplicate agent '{}' for project '{}' (declared both centrally and repo-local)",
+                        agent.name, source.id
+                    )));
+                }
+                self.agents.push(agent);
+            }
+        }
+        self.project_sources = sources;
+        Ok(())
     }
 
     /// Load from a TOML file, expand include globs, and validate.
@@ -3830,5 +3919,167 @@ task = "test"
             dbg.contains("***REDACTED***"),
             "Debug output should mark api_key as redacted, got: {dbg}"
         );
+    }
+
+    // ---- repo-local agent sources (project_sources / .terraphim/adf.toml) ----
+
+    /// Write `<root>/.terraphim/adf.toml` with the given body and return a
+    /// base orchestrator TOML that declares project `pid` centrally plus a
+    /// project_source pointing at `root`.
+    fn repo_local_setup(root: &std::path::Path, pid: &str, adf_body: &str) -> String {
+        use std::fs;
+        fs::create_dir_all(root.join(".terraphim")).unwrap();
+        fs::write(root.join(".terraphim/adf.toml"), adf_body).unwrap();
+        format!(
+            r#"
+working_dir = "/tmp/t"
+
+[nightwatch]
+
+[compound_review]
+schedule = "0 2 * * *"
+repo_path = "/tmp/repo"
+
+[[projects]]
+id = "{pid}"
+working_dir = "{root}"
+
+[[project_sources]]
+id = "{pid}"
+root = "{root}"
+"#,
+            pid = pid,
+            root = root.display()
+        )
+    }
+
+    #[test]
+    fn project_source_merges_repo_local_agents() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let base = repo_local_setup(
+            tmp.path(),
+            "alpha",
+            r#"
+project_id = "alpha"
+name = "alpha"
+
+[[agents]]
+name = "implementation-swarm"
+layer = "Core"
+cli_tool = "echo"
+task = "build"
+schedule = "0 * * * *"
+"#,
+        );
+        let mut config = OrchestratorConfig::from_toml(&base).unwrap();
+        config.merge_project_sources().unwrap();
+        let agent = config
+            .agents
+            .iter()
+            .find(|a| a.name == "implementation-swarm")
+            .expect("repo-local agent must be merged");
+        assert_eq!(agent.project.as_deref(), Some("alpha"));
+        // The merged agent references a declared project -> validate() passes.
+        config.validate().unwrap();
+    }
+
+    #[test]
+    fn project_source_rejects_project_id_mismatch() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        // adf.toml declares "beta" but the source/project is "alpha".
+        let base = repo_local_setup(
+            tmp.path(),
+            "alpha",
+            r#"
+project_id = "beta"
+name = "beta"
+
+[[agents]]
+name = "x"
+layer = "Core"
+cli_tool = "echo"
+task = "t"
+"#,
+        );
+        let mut config = OrchestratorConfig::from_toml(&base).unwrap();
+        let err = config.merge_project_sources().unwrap_err();
+        assert!(
+            format!("{err}").contains("mismatch"),
+            "id/project_id mismatch must be rejected, got: {err}"
+        );
+    }
+
+    #[test]
+    fn project_source_requires_central_project_declaration() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        use std::fs;
+        fs::create_dir_all(tmp.path().join(".terraphim")).unwrap();
+        fs::write(
+            tmp.path().join(".terraphim/adf.toml"),
+            r#"
+project_id = "gamma"
+name = "gamma"
+
+[[agents]]
+name = "x"
+layer = "Core"
+cli_tool = "echo"
+task = "t"
+"#,
+        )
+        .unwrap();
+        // project_source for "gamma" but NO [[projects]] gamma (no gitea/token).
+        let base = format!(
+            r#"
+working_dir = "/tmp/t"
+
+[nightwatch]
+
+[compound_review]
+schedule = "0 2 * * *"
+repo_path = "/tmp/repo"
+
+[[project_sources]]
+id = "gamma"
+root = "{}"
+"#,
+            tmp.path().display()
+        );
+        let mut config = OrchestratorConfig::from_toml(&base).unwrap();
+        let err = config.merge_project_sources().unwrap_err();
+        assert!(
+            format!("{err}").contains("no [[projects]] declaration"),
+            "missing central project must be rejected, got: {err}"
+        );
+    }
+
+    #[test]
+    fn project_source_without_adf_toml_is_skipped() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        // No .terraphim/adf.toml created.
+        let base = format!(
+            r#"
+working_dir = "/tmp/t"
+
+[nightwatch]
+
+[compound_review]
+schedule = "0 2 * * *"
+repo_path = "/tmp/repo"
+
+[[projects]]
+id = "delta"
+working_dir = "{root}"
+
+[[project_sources]]
+id = "delta"
+root = "{root}"
+"#,
+            root = tmp.path().display()
+        );
+        let mut config = OrchestratorConfig::from_toml(&base).unwrap();
+        // Skips with a warning; no error, no agents added.
+        config.merge_project_sources().unwrap();
+        assert!(config.agents.is_empty());
     }
 }
