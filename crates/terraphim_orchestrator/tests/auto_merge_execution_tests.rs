@@ -30,6 +30,8 @@ use terraphim_orchestrator::pr_poller::{
 use terraphim_orchestrator::{
     AgentOrchestrator, CompoundReviewConfig, DispatchTask, NightwatchConfig, OrchestratorConfig,
 };
+use terraphim_orchestrator::config::PrDispatchConfig;
+use terraphim_orchestrator::pr_gate::{CommitStatusState, CommitStatusSummary};
 
 const PROJECT: &str = "alpha";
 
@@ -123,6 +125,9 @@ struct RecordingExecutor {
     merge_calls: Mutex<Vec<MergeCall>>,
     failure_issue_calls: Mutex<Vec<FailureIssueCall>>,
     next_issue_number: Mutex<u64>,
+    /// Statuses returned by `list_head_commit_statuses` for any head SHA
+    /// (the #2174 merge-time re-check reads these).
+    head_statuses: Vec<CommitStatusSummary>,
 }
 
 impl RecordingExecutor {
@@ -133,7 +138,21 @@ impl RecordingExecutor {
             merge_calls: Mutex::new(Vec::new()),
             failure_issue_calls: Mutex::new(Vec::new()),
             next_issue_number: Mutex::new(1001),
+            head_statuses: Vec::new(),
         }
+    }
+
+    /// Attach the commit statuses the #2174 merge-time re-check will see.
+    fn with_head_statuses(mut self, statuses: &[(&str, CommitStatusState)]) -> Self {
+        self.head_statuses = statuses
+            .iter()
+            .map(|(c, s)| CommitStatusSummary {
+                context: c.to_string(),
+                state: *s,
+                created_at_unix: None,
+            })
+            .collect();
+        self
     }
 
     fn merge_calls(&self) -> Vec<MergeCall> {
@@ -153,6 +172,14 @@ impl PrTracker for RecordingExecutor {
 
     async fn fetch_pr_comments(&self, _pr_number: u64) -> Result<Vec<PrComment>, String> {
         Ok(vec![])
+    }
+
+    async fn list_head_commit_statuses(
+        &self,
+        _pr_number: u64,
+        _head_sha: &str,
+    ) -> Result<Vec<CommitStatusSummary>, String> {
+        Ok(self.head_statuses.clone())
     }
 }
 
@@ -461,5 +488,95 @@ async fn auto_merge_skipped_when_pr_already_closed() {
     assert!(
         executor.failure_issues().is_empty(),
         "an already-closed PR is not a failure; no [ADF] issue"
+    );
+}
+
+// -------- #2174: re-verify required statuses at merge-execution time --------
+
+/// minimal_config + a per-project required-merge-contexts set for `alpha`.
+fn config_with_required(working_dir: PathBuf, contexts: &[&str]) -> OrchestratorConfig {
+    let mut cfg = minimal_config(working_dir);
+    cfg.pr_dispatch_per_project.insert(
+        PROJECT.to_string(),
+        PrDispatchConfig {
+            required_merge_contexts: contexts.iter().map(|c| c.to_string()).collect(),
+            ..Default::default()
+        },
+    );
+    cfg
+}
+
+/// #2174: the head SHA is unchanged (so the existing stale-SHA guard passes),
+/// but a required commit status is NOT success on that head at merge time.
+/// The handler must abort the merge -- closing the poll->merge race window.
+#[tokio::test]
+async fn auto_merge_aborts_when_required_status_not_green_at_merge_time() {
+    let mut orch = AgentOrchestrator::new(config_with_required(
+        tempfile::tempdir().unwrap().keep(),
+        &["adf/test"],
+    ))
+    .unwrap();
+
+    // Live head matches the dispatch payload, but adf/test is FAILURE on it.
+    let executor = RecordingExecutor::new(
+        vec![pr(606, "2ef451d8", 42)],
+        MergeReply::Ok {
+            merge_commit_sha: "should-not-happen".to_string(),
+            title: "n/a".to_string(),
+        },
+    )
+    .with_head_statuses(&[("adf/test", CommitStatusState::Failure)]);
+
+    orch.handle_auto_merge_for_project(auto_merge_task(606, PROJECT, "2ef451d8"), &executor)
+        .await
+        .expect("handler returns Ok(()) on abort");
+
+    assert!(
+        executor.merge_calls().is_empty(),
+        "a required status not green at merge time must abort the merge (#2174)"
+    );
+    assert_eq!(
+        post_merge_depth(&orch),
+        0,
+        "aborted merge must not enqueue PostMergeTestGate"
+    );
+    assert!(
+        executor.failure_issues().is_empty(),
+        "a withheld merge is not a failure; no [ADF] issue"
+    );
+}
+
+/// #2174 companion: when every required context IS success on the live head,
+/// the merge proceeds as before (no false negatives).
+#[tokio::test]
+async fn auto_merge_proceeds_when_required_status_green_at_merge_time() {
+    let mut orch = AgentOrchestrator::new(config_with_required(
+        tempfile::tempdir().unwrap().keep(),
+        &["adf/test"],
+    ))
+    .unwrap();
+
+    let executor = RecordingExecutor::new(
+        vec![pr(707, "2ef451d8", 42)],
+        MergeReply::Ok {
+            merge_commit_sha: "merge-sha-green".to_string(),
+            title: "feat: gated change".to_string(),
+        },
+    )
+    .with_head_statuses(&[("adf/test", CommitStatusState::Success)]);
+
+    orch.handle_auto_merge_for_project(auto_merge_task(707, PROJECT, "2ef451d8"), &executor)
+        .await
+        .expect("handler succeeded");
+
+    assert_eq!(
+        executor.merge_calls(),
+        vec![MergeCall { pr_number: 707 }],
+        "all required statuses green at merge time must allow the merge (#2174)"
+    );
+    assert_eq!(
+        post_merge_depth(&orch),
+        1,
+        "successful gated merge must enqueue one PostMergeTestGate"
     );
 }
