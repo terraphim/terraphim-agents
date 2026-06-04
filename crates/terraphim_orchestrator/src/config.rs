@@ -1448,6 +1448,16 @@ impl OrchestratorConfig {
         self.projects.iter().find(|p| p.id == id)
     }
 
+    /// Gitea (owner, repo) for a project id, from its `[[projects]].gitea`
+    /// block. Returns `None` when the project is unknown or has no gitea
+    /// output config. Used to route commit-status posts to the PR's own repo
+    /// rather than the global workflow tracker's repo (#2175 multi-repo).
+    pub fn gitea_owner_repo_for_project(&self, project: &str) -> Option<(String, String)> {
+        self.project_by_id(project)
+            .and_then(|p| p.gitea.as_ref())
+            .map(|g| (g.owner.clone(), g.repo.clone()))
+    }
+
     /// Effective PR-fan-out list for the `pull_request.opened` event,
     /// resolved for a specific project.
     ///

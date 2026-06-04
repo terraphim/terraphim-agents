@@ -999,8 +999,14 @@ impl AgentOrchestrator {
                 } else {
                     format!("{} failed (exit {})", def.name, status.code().unwrap_or(-1))
                 };
-                self.post_terminal_commit_status(head_sha, context, state, &description)
-                    .await;
+                self.post_terminal_commit_status(
+                    head_sha,
+                    context,
+                    state,
+                    &description,
+                    def.project.as_deref(),
+                )
+                .await;
             }
 
             // Disarm worktree guard on success so it doesn't conflict with

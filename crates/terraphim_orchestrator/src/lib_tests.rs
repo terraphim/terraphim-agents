@@ -1707,6 +1707,101 @@ async fn reviewpr_dispatch_routes_via_routing_engine() {
     );
 }
 
+/// #2175 multi-repo: a verdict agent whose home project is "alpha" but which
+/// is registered for "beta" via `extra_projects` must, when dispatched for a
+/// PR on "beta", be re-pointed at "beta" -- registered under the beta agent
+/// key with `definition.project == "beta"` so its working-dir, GITEA_OWNER/
+/// REPO env, and terminal commit-status all resolve to the PR's repo.
+#[tokio::test]
+async fn reviewpr_dispatch_repoints_shared_agent_at_pr_project() {
+    let (mut config, tmp) = review_pr_config("echo");
+    // pr-reviewer's home stays "alpha"; also register it for "beta".
+    config.agents[0].extra_projects = vec!["beta".to_string()];
+
+    let beta_dir = tmp.path().join("beta");
+    std::fs::create_dir_all(&beta_dir).unwrap();
+    config.projects.push(crate::config::Project {
+        id: "beta".to_string(),
+        working_dir: beta_dir,
+        schedule_offset_minutes: 0,
+        gitea: Some(crate::config::GiteaOutputConfig {
+            base_url: "https://git.example.com".to_string(),
+            token: "t".to_string(),
+            owner: "terraphim".to_string(),
+            repo: "beta-repo".to_string(),
+            agent_tokens_path: None,
+        }),
+        mentions: None,
+        workflow: None,
+        #[cfg(feature = "quickwit")]
+        quickwit: None,
+        max_concurrent_agents: None,
+        max_concurrent_mention_agents: None,
+    });
+
+    let mut orch = AgentOrchestrator::new(config).unwrap();
+    orch.handle_review_pr(dispatcher::DispatchTask::ReviewPr {
+        pr_number: 7,
+        project: "beta".to_string(),
+        head_sha: "cafef00d".to_string(),
+        author_login: "claude-code".to_string(),
+        title: "docs: tweak".to_string(),
+        diff_loc: 3,
+    })
+    .await
+    .unwrap();
+
+    let managed = orch
+        .active_agents
+        .get(&project_key("beta", "pr-reviewer"))
+        .expect("verdict agent must be keyed under the PR project 'beta', not its home 'alpha'");
+    assert_eq!(
+        managed.definition.project.as_deref(),
+        Some("beta"),
+        "spawned definition must be re-pointed at the PR project so repo/env resolve to beta"
+    );
+    assert!(
+        !orch
+            .active_agents
+            .contains_key(&project_key("alpha", "pr-reviewer")),
+        "agent must not be registered under its home project 'alpha' for a beta PR"
+    );
+}
+
+/// #2175: `gitea_owner_repo_for_project` returns the project's gitea
+/// owner/repo, and `None` for an unknown project or one without gitea config
+/// (so commit-status posting falls back to the global tracker repo).
+#[test]
+fn gitea_owner_repo_for_project_resolves_or_none() {
+    let (mut config, _tmp) = review_pr_config("echo");
+    config.projects.push(crate::config::Project {
+        id: "beta".to_string(),
+        working_dir: _tmp.path().to_path_buf(),
+        schedule_offset_minutes: 0,
+        gitea: Some(crate::config::GiteaOutputConfig {
+            base_url: "https://git.example.com".to_string(),
+            token: "t".to_string(),
+            owner: "terraphim".to_string(),
+            repo: "beta-repo".to_string(),
+            agent_tokens_path: None,
+        }),
+        mentions: None,
+        workflow: None,
+        #[cfg(feature = "quickwit")]
+        quickwit: None,
+        max_concurrent_agents: None,
+        max_concurrent_mention_agents: None,
+    });
+    assert_eq!(
+        config.gitea_owner_repo_for_project("beta"),
+        Some(("terraphim".to_string(), "beta-repo".to_string()))
+    );
+    // "alpha" has no gitea block -> None (falls back to global tracker).
+    assert_eq!(config.gitea_owner_repo_for_project("alpha"), None);
+    // unknown project -> None.
+    assert_eq!(config.gitea_owner_repo_for_project("nope"), None);
+}
+
 /// When a workflow tracker is configured, `handle_review_pr` must POST
 /// a `pending` commit status with context `adf/pr-reviewer` for the
 /// PR head SHA after spawning. Verifies issue #928 (ADF Phase 1).
