@@ -238,6 +238,21 @@ impl AgentOrchestrator {
                         "PR requires human review"
                     );
                 }
+                pr_poller::EvaluationOutcome::Remediate {
+                    head_sha,
+                    reason,
+                    verdict_excerpt: _,
+                    confidence: _,
+                } => {
+                    // Full bounded-remediation handling lands in #2264 step 4.
+                    tracing::info!(
+                        project = %project_id,
+                        pr = pr.number,
+                        head = %head_sha,
+                        reason = %reason,
+                        "PR eligible for remediation (handler pending)"
+                    );
+                }
                 pr_poller::EvaluationOutcome::NoReviewerComment => {
                     tracing::debug!(
                         project = %project_id,
