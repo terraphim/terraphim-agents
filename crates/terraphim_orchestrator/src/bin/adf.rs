@@ -4,9 +4,7 @@ use std::process::ExitCode;
 
 use terraphim_orchestrator::config::{check_file_permissions, OrchestratorConfig};
 use terraphim_orchestrator::AgentOrchestrator;
-use terraphim_orchestrator::{
-    parse_agent_args, run_synthetic, run_validate, run_validate_all, AgentSubcommand,
-};
+use terraphim_orchestrator::{parse_agent_args, run_validate, run_validate_all, AgentSubcommand};
 use terraphim_spawner::{AgentSpawner, ResourceLimits, SpawnContext};
 use terraphim_types::capability::{Capability, CostLevel, Latency, Provider, ProviderType};
 use tracing_subscriber::EnvFilter;
@@ -213,7 +211,7 @@ fn print_help() {
     println!("AGENT SUB_COMMANDS:");
     println!("    adf agent validate [NAME] [--project ID] [--format json|human]");
     println!("    adf agent validate-all --config CONFIG [--format json|human]");
-    println!("    adf agent run NAME --synthetic-event <pr|push> [--pr N] [--project ID]");
+    println!("    adf agent run NAME --synthetic-event <pr|push> [--pr N] [--project ID] [--findings PATH]");
 }
 
 /// Run the agent subcommand (validate, validate-all, run).
@@ -338,6 +336,7 @@ fn run_agent(sub_args: Vec<String>) -> ExitCode {
             project: _,
             event,
             format,
+            findings,
         } => {
             let adf_config = match terraphim_orchestrator::ProjectAdfConfig::discover_and_load(
                 &std::env::current_dir().unwrap_or_default(),
@@ -425,12 +424,13 @@ fn run_agent(sub_args: Vec<String>) -> ExitCode {
                 return ExitCode::from(1);
             }
 
-            run_synthetic(
+            terraphim_orchestrator::run_synthetic_with_findings(
                 &config,
                 &agent_name,
                 Some(project_def.id.clone()),
                 event,
                 format,
+                findings,
             )
         }
     }
