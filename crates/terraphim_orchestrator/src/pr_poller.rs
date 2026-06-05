@@ -452,7 +452,18 @@ fn findings_excerpt(body: &str) -> String {
         .filter_map(|h| body.find(h))
         .min()
         .unwrap_or(0);
-    let slice = &body[start..];
+    // Stop the excerpt before the `Last reviewed commit:` footer. Carrying
+    // that footer verbatim into the trigger comment would make
+    // `is_pr_reviewer_comment` misclassify the orchestrator's trigger as a
+    // structural verdict (research R2). The findings text precedes the footer,
+    // so trimming it loses no finding content.
+    let mut slice = &body[start..];
+    if let Some(footer_at) = slice.find("Last reviewed commit:") {
+        // Trim back to just before the enclosing `<sub>` tag when present so
+        // no dangling markup is left.
+        let cut = slice[..footer_at].rfind("<sub>").unwrap_or(footer_at);
+        slice = slice[..cut].trim_end();
+    }
     if slice.len() <= VERDICT_EXCERPT_CAP {
         return slice.to_string();
     }

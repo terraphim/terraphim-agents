@@ -1215,6 +1215,24 @@ impl AgentOrchestrator {
         &self.auto_merge_enqueued
     }
 
+    /// Read-only access to the per-`(project, pr)` remediation attempt counter
+    /// (Gitea terraphim-ai#2264). Integration tests use this to assert the
+    /// bounded-attempt and confidence-not-improving behaviour across ticks.
+    pub fn remediation_attempts(&self) -> &pr_poller::RemediationAttempts {
+        &self.remediation_attempts
+    }
+
+    /// Test-support: clear the per-`(project, pr)` PR-poll rate limiter so an
+    /// integration test can drive multiple poll ticks of the SAME PR without
+    /// waiting out the 60-second floor (the project forbids `sleep` in tests).
+    /// Production never calls this; the limiter is reset only by process
+    /// restart in the running orchestrator.
+    #[doc(hidden)]
+    pub fn reset_pr_poll_rate_limiter_for_test(&mut self) {
+        self.pr_poll_rate_limiter =
+            pr_poller::PrPollRateLimiter::new(pr_poller::PR_POLL_MIN_INTERVAL);
+    }
+
     /// Run the orchestrator (blocks until shutdown signal).
     ///
     /// 1. Spawns all Safety-layer agents immediately
