@@ -57,6 +57,21 @@ pub struct AutoMergeCriteria {
     pub require_all_criteria: bool,
     pub max_diff_loc: u32,
     pub require_agent_author: bool,
+    /// Maximum bounded autonomous remediation attempts per `(project, pr)`
+    /// across fix revisions before escalating to human review (Gitea
+    /// terraphim-ai#2264). Default 3. Setting it to `0` is an operational
+    /// kill-switch: the `Remediate` poll arm escalates on the first tick,
+    /// reproducing the pre-#2264 `HumanReviewNeeded`-only behaviour.
+    pub max_remediation_attempts: u32,
+}
+
+/// Default bounded remediation attempt budget per `(project, pr)`.
+///
+/// Provided as a free function so a future `serde(default = ...)` attribute on
+/// [`AutoMergeCriteria`] (when it gains a `Deserialize` derive) can reuse it
+/// for backwards-compatible config deserialisation.
+pub fn default_max_remediation_attempts() -> u32 {
+    3
 }
 
 impl Default for AutoMergeCriteria {
@@ -68,6 +83,7 @@ impl Default for AutoMergeCriteria {
             require_all_criteria: true,
             max_diff_loc: 500,
             require_agent_author: true,
+            max_remediation_attempts: default_max_remediation_attempts(),
         }
     }
 }
@@ -365,6 +381,12 @@ mod tests {
         assert!(c.require_all_criteria);
         assert_eq!(c.max_diff_loc, 500);
         assert!(c.require_agent_author);
+        assert_eq!(c.max_remediation_attempts, 3);
+    }
+
+    #[test]
+    fn default_max_remediation_attempts_is_three() {
+        assert_eq!(default_max_remediation_attempts(), 3);
     }
 
     #[test]
