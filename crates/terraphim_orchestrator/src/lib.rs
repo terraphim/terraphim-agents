@@ -346,6 +346,19 @@ pub struct AgentOrchestrator {
     /// duplicate `[ADF] Auto-merge failed` issues for the same PR within
     /// a 24-hour window.
     auto_merge_failure_dedupe: pr_poller::AutoMergeFailureDedupe,
+    /// Per-`(project, pr, head_sha)` dedupe set for remediation dispatch
+    /// (Gitea terraphim-ai#2264): one `@adf:pr-remediation` trigger comment
+    /// per PR head revision. Reuses the [`pr_poller::AutoMergeDedupeSet`]
+    /// shape; in-memory, resets on restart.
+    remediation_dispatched: pr_poller::AutoMergeDedupeSet,
+    /// Per-`(project, pr)` remediation attempt counter and last-recorded
+    /// below-threshold confidence, keyed WITHOUT the SHA so attempts
+    /// accumulate across fix revisions (Gitea terraphim-ai#2264).
+    remediation_attempts: pr_poller::RemediationAttempts,
+    /// TTL-based one-shot dedupe for the remediation escalation comment so
+    /// repeated ticks on an exhausted/not-improving PR do not spam the PR
+    /// (Gitea terraphim-ai#2264).
+    remediation_escalated: pr_poller::AutoMergeFailureDedupe,
     /// Shared learning store. `None` when `learning.enabled = false` or
     /// when initialisation failed (graceful degradation).
     learning_store: Option<learning::SharedLearningStore>,
@@ -997,6 +1010,11 @@ impl AgentOrchestrator {
             ),
             auto_merge_enqueued: pr_poller::AutoMergeDedupeSet::new(),
             auto_merge_failure_dedupe: pr_poller::AutoMergeFailureDedupe::new(
+                std::time::Duration::from_secs(86400),
+            ),
+            remediation_dispatched: pr_poller::AutoMergeDedupeSet::new(),
+            remediation_attempts: pr_poller::RemediationAttempts::new(),
+            remediation_escalated: pr_poller::AutoMergeFailureDedupe::new(
                 std::time::Duration::from_secs(86400),
             ),
             learning_store: None,
