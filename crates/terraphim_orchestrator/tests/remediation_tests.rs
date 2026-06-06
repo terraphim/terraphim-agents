@@ -35,11 +35,11 @@ use std::sync::{Arc, Mutex};
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use terraphim_orchestrator::config::GiteaOutputConfig;
 use terraphim_orchestrator::pr_poller::{
-    is_pr_reviewer_comment, latest_reviewer_comment, GiteaPrTracker, PrComment,
+    GiteaPrTracker, PrComment, is_pr_reviewer_comment, latest_reviewer_comment,
 };
 use terraphim_orchestrator::pr_review::AutoMergeCriteria;
 use terraphim_orchestrator::{

@@ -372,7 +372,7 @@ pub fn evaluate_pr_verdict(
         Err(e) => {
             return EvaluationOutcome::ParseError {
                 reason: describe_parse_error(e),
-            }
+            };
         }
     };
 
@@ -548,9 +548,10 @@ impl PrPollRateLimiter {
     pub fn allow(&mut self, project: &str, pr_number: u64, now: Instant) -> bool {
         let key = (project.to_string(), pr_number);
         if let Some(prev) = self.last_poll.get(&key)
-            && now.duration_since(*prev) < self.min_interval {
-                return false;
-            }
+            && now.duration_since(*prev) < self.min_interval
+        {
+            return false;
+        }
         self.last_poll.insert(key, now);
         true
     }

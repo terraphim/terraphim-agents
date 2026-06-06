@@ -9,7 +9,7 @@ use std::time::Duration;
 use tracing::{info, warn};
 
 use crate::config::{AgentDefinition, PreCheckStrategy};
-use crate::{has_matching_changes, AgentOrchestrator, PreCheckResult};
+use crate::{AgentOrchestrator, PreCheckResult, has_matching_changes};
 
 impl AgentOrchestrator {
     /// Evaluate the pre-check strategy for an agent.

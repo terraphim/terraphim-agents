@@ -146,14 +146,13 @@ impl RateLimiter {
         match providers.get(provider) {
             Some(entry) => {
                 let limited = entry.is_in_backoff();
-                if limited
-                    && let Some(remaining) = entry.remaining_backoff() {
-                        debug!(
-                            provider = %provider,
-                            remaining_secs = remaining.as_secs(),
-                            "provider is rate-limited"
-                        );
-                    }
+                if limited && let Some(remaining) = entry.remaining_backoff() {
+                    debug!(
+                        provider = %provider,
+                        remaining_secs = remaining.as_secs(),
+                        "provider is rate-limited"
+                    );
+                }
                 limited
             }
             None => false,

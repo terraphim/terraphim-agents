@@ -9,7 +9,7 @@ use terraphim_types::{FindingCategory, FindingSeverity, ReviewAgentOutput, Revie
 
 use crate::config::CompoundReviewConfig;
 use crate::error::OrchestratorError;
-use crate::scope::{WorktreeManager, WORKTREE_REVIEW_PREFIX};
+use crate::scope::{WORKTREE_REVIEW_PREFIX, WorktreeManager};
 
 // Embed prompt templates at compile time to avoid CWD-dependent file loading.
 // The ADF binary may run from /opt/ai-dark-factory/ but templates live in the

@@ -8,8 +8,8 @@
 use std::path::{Path, PathBuf};
 
 use terraphim_orchestrator::pr_review::{
-    author_is_agent, evaluate, parse_verdict, AutoMergeCriteria, AutoMergeDecision, PrMetadata,
-    VerdictParseError,
+    AutoMergeCriteria, AutoMergeDecision, PrMetadata, VerdictParseError, author_is_agent, evaluate,
+    parse_verdict,
 };
 
 fn fixture_dir() -> PathBuf {

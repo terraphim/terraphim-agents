@@ -352,9 +352,10 @@ impl QuickwitFleetSink {
             return sink.send(doc).await;
         }
         if let Some(fallback) = self.fallback_project.as_deref()
-            && let Some(sink) = self.sinks.get(fallback) {
-                return sink.send(doc).await;
-            }
+            && let Some(sink) = self.sinks.get(fallback)
+        {
+            return sink.send(doc).await;
+        }
         // No sink configured for this project and no fallback: drop silently.
         Ok(())
     }
@@ -401,9 +402,10 @@ impl QuickwitFleetSink {
             return sink.try_send(doc);
         }
         if let Some(fallback) = self.fallback_project.as_deref()
-            && let Some(sink) = self.sinks.get(fallback) {
-                return sink.try_send(doc);
-            }
+            && let Some(sink) = self.sinks.get(fallback)
+        {
+            return sink.try_send(doc);
+        }
         Ok(())
     }
 

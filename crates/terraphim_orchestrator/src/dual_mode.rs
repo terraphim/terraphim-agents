@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use terraphim_tracker::{GiteaTracker, IssueTracker};
-use tokio::sync::{mpsc, watch, Mutex};
+use tokio::sync::{Mutex, mpsc, watch};
 use tracing::{error, info, warn};
 
 /// Shared state between time and issue modes.
@@ -218,20 +218,21 @@ impl DualModeOrchestrator {
                 }
             }
         } else if let Some(ref workflow) = config.workflow
-            && workflow.enabled {
-                match create_tracker(workflow) {
-                    Ok(tracker) => {
-                        running_trackers.insert(
-                            crate::dispatcher::LEGACY_PROJECT_ID.to_string(),
-                            ProjectTracker {
-                                tracker,
-                                workflow: workflow.clone(),
-                            },
-                        );
-                    }
-                    Err(e) => warn!("failed to create issue tracker: {}", e),
+            && workflow.enabled
+        {
+            match create_tracker(workflow) {
+                Ok(tracker) => {
+                    running_trackers.insert(
+                        crate::dispatcher::LEGACY_PROJECT_ID.to_string(),
+                        ProjectTracker {
+                            tracker,
+                            workflow: workflow.clone(),
+                        },
+                    );
                 }
+                Err(e) => warn!("failed to create issue tracker: {}", e),
             }
+        }
 
         let issue_mode = if running_trackers.is_empty() {
             None

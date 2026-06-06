@@ -114,25 +114,27 @@ impl ProviderHealthMap {
             // Probing a known-unhealthy provider wastes tokens and spawns
             // processes that will likely timeout and leak.
             if let Some(breaker) = self.breakers.get(&key)
-                && matches!(breaker.state(), CircuitState::Open) {
-                    debug!(
-                        cli = ?rule.cli_basename(),
-                        provider = %rule.provider,
-                        model = %rule.model,
-                        "probe skipped: circuit breaker open"
-                    );
-                    continue;
-                }
+                && matches!(breaker.state(), CircuitState::Open)
+            {
+                debug!(
+                    cli = ?rule.cli_basename(),
+                    provider = %rule.provider,
+                    model = %rule.model,
+                    "probe skipped: circuit breaker open"
+                );
+                continue;
+            }
 
             if let Some(ref rate_limiter) = self.rate_limiter
-                && rate_limiter.is_rate_limited(&rule.provider) {
-                    debug!(
-                        provider = %rule.provider,
-                        model = %rule.model,
-                        "probe skipped: rate-limited"
-                    );
-                    continue;
-                }
+                && rate_limiter.is_rate_limited(&rule.provider)
+            {
+                debug!(
+                    provider = %rule.provider,
+                    model = %rule.model,
+                    "probe skipped: rate-limited"
+                );
+                continue;
+            }
 
             let provider = rule.provider.clone();
             let model = rule.model.clone();
@@ -312,13 +314,14 @@ impl ProviderHealthMap {
         let mut cb_providers: HashMap<String, (usize, usize)> = HashMap::new();
         for (key, breaker) in &self.breakers {
             if let Some(provider) = key.split(':').next()
-                && !unhealthy.contains(&provider.to_string()) {
-                    let entry = cb_providers.entry(provider.to_string()).or_insert((0, 0));
-                    entry.0 += 1;
-                    if breaker.should_allow() {
-                        entry.1 += 1;
-                    }
+                && !unhealthy.contains(&provider.to_string())
+            {
+                let entry = cb_providers.entry(provider.to_string()).or_insert((0, 0));
+                entry.0 += 1;
+                if breaker.should_allow() {
+                    entry.1 += 1;
                 }
+            }
         }
 
         for (name, (total, healthy)) in cb_providers {

@@ -6,7 +6,7 @@
 use tempfile::TempDir;
 use terraphim_orchestrator::config::{AgentDefinition, AgentLayer, OrchestratorConfig};
 use terraphim_orchestrator::{
-    applicable_modes, schedule_for_agent, validate_agent_all_modes, TriggerMode,
+    TriggerMode, applicable_modes, schedule_for_agent, validate_agent_all_modes,
 };
 
 fn fixture_config(agents: Vec<AgentDefinition>) -> OrchestratorConfig {

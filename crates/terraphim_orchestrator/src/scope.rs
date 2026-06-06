@@ -526,9 +526,10 @@ impl WorktreeManager {
             if path.is_dir() {
                 // Verify this is actually a git worktree by checking for .git file or directory
                 if path.join(".git").exists()
-                    && let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                        worktrees.push(name.to_string());
-                    }
+                    && let Some(name) = path.file_name().and_then(|n| n.to_str())
+                {
+                    worktrees.push(name.to_string());
+                }
             }
         }
 

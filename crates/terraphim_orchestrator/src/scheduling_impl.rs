@@ -10,8 +10,8 @@ use tracing::{debug, error, info, warn};
 
 use crate::config::AgentDefinition;
 use crate::{
-    agent_key, build_flow_project_runtimes, flow, AgentOrchestrator, CorrectionAction, DriftAlert,
-    ScheduleEvent,
+    AgentOrchestrator, CorrectionAction, DriftAlert, ScheduleEvent, agent_key,
+    build_flow_project_runtimes, flow,
 };
 
 impl AgentOrchestrator {
@@ -42,9 +42,10 @@ impl AgentOrchestrator {
                 // Keyed by (project, name) so a same-named agent in another
                 // project (repo-local implementation-swarm) dedups separately.
                 if let Some(last_fire) = self.last_cron_fire.get(&crate::agent_key(def))
-                    && next_fire <= *last_fire {
-                        return None;
-                    }
+                    && next_fire <= *last_fire
+                {
+                    return None;
+                }
                 Some((def.clone(), next_fire))
             })
             .collect();
@@ -229,13 +230,14 @@ impl AgentOrchestrator {
                     .iter()
                     .find(|a| a.name == alert.agent_name)
                     .cloned()
-                    && let Err(e) = self.spawn_agent(&def).await {
-                        error!(
-                            agent = %alert.agent_name,
-                            error = %e,
-                            "failed to restart agent after drift correction"
-                        );
-                    }
+                    && let Err(e) = self.spawn_agent(&def).await
+                {
+                    error!(
+                        agent = %alert.agent_name,
+                        error = %e,
+                        "failed to restart agent after drift correction"
+                    );
+                }
             }
             CorrectionAction::PauseAndEscalate(msg) => {
                 error!(

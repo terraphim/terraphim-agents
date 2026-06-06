@@ -5,8 +5,8 @@ use std::str::FromStr;
 
 use crate::config::{AgentDefinition, OrchestratorConfig};
 use crate::{
-    validate_agent_runtime, AgentOrchestrator, AgentRunRequest, AgentRuntimeValidationReport,
-    ModeResult, OrchestratorError, SyntheticEvent, TriggerMode,
+    AgentOrchestrator, AgentRunRequest, AgentRuntimeValidationReport, ModeResult,
+    OrchestratorError, SyntheticEvent, TriggerMode, validate_agent_runtime,
 };
 use cron::Schedule;
 use serde::Serialize;
@@ -889,8 +889,8 @@ mod tests {
         assert!(!is_cron_schedule_valid("60 0 * * *"));
     }
 
-    use crate::config::{AgentDefinition, AgentLayer};
     use crate::OrchestratorConfig;
+    use crate::config::{AgentDefinition, AgentLayer};
     use tempfile::TempDir;
 
     fn test_config(agents: Vec<AgentDefinition>) -> OrchestratorConfig {

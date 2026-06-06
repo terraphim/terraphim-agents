@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use tempfile::TempDir;
 use uuid::Uuid;
 
-use terraphim_orchestrator::scope::{test_support::setup_git_repo, WORKTREE_REVIEW_PREFIX};
+use terraphim_orchestrator::scope::{WORKTREE_REVIEW_PREFIX, test_support::setup_git_repo};
 use terraphim_orchestrator::{
     AgentDefinition, AgentLayer, AgentOrchestrator, CompoundReviewConfig, LearningConfig,
     NightwatchConfig, OrchestratorConfig,

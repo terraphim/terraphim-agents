@@ -251,15 +251,16 @@ impl ConcurrencyController {
         }
         if matches!(mode, AgentMode::MentionDriven)
             && let Some(mention_cap) = caps.max_concurrent_mention_agents
-                && running.mention >= mention_cap {
-                    tracing::debug!(
-                        project,
-                        mention = running.mention,
-                        cap = mention_cap,
-                        "per-project mention cap reached"
-                    );
-                    return false;
-                }
+            && running.mention >= mention_cap
+        {
+            tracing::debug!(
+                project,
+                mention = running.mention,
+                cap = mention_cap,
+                "per-project mention cap reached"
+            );
+            return false;
+        }
         true
     }
 

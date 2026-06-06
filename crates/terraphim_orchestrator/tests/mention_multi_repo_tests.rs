@@ -9,8 +9,8 @@
 
 use terraphim_orchestrator::config::{AgentDefinition, AgentLayer, Project};
 use terraphim_orchestrator::mention::{
-    migrate_legacy_mention_cursor, parse_mention_tokens, parse_mentions, resolve_mention,
-    MentionCursor,
+    MentionCursor, migrate_legacy_mention_cursor, parse_mention_tokens, parse_mentions,
+    resolve_mention,
 };
 use terraphim_orchestrator::persona::PersonaRegistry;
 use terraphim_tracker::{CommentUser, IssueComment};

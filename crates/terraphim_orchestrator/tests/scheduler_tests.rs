@@ -63,11 +63,10 @@ fn should_fire(
         return false;
     }
 
-    if let Some(lf) = last_fire {
-        if next_fire <= lf {
+    if let Some(lf) = last_fire
+        && next_fire <= lf {
             return false;
         }
-    }
 
     true
 }

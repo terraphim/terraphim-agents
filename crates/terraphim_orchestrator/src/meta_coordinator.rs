@@ -272,9 +272,10 @@ impl MetaCoordinator {
         for rule in &self.rules {
             // Skip if rule is project-specific and doesn't match
             if let Some(ref rule_project) = rule.project
-                && rule_project != &candidate.project_id {
-                    continue;
-                }
+                && rule_project != &candidate.project_id
+            {
+                continue;
+            }
 
             for keyword in &rule.keywords {
                 if text.contains(keyword) {

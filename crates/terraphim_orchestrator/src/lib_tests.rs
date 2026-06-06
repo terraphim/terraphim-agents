@@ -767,9 +767,11 @@ fn test_restart_count_ages_out_after_budget_window() {
     let count = orch.current_restart_count(&legacy_key("echo-safety"));
     assert_eq!(count, 0);
     assert!(!orch.restart_counts.contains_key(&legacy_key("echo-safety")));
-    assert!(!orch
-        .restart_last_failure_unix_secs
-        .contains_key(&legacy_key("echo-safety")));
+    assert!(
+        !orch
+            .restart_last_failure_unix_secs
+            .contains_key(&legacy_key("echo-safety"))
+    );
 }
 
 #[tokio::test]
@@ -948,9 +950,10 @@ sfia_skills = [{ code = "TEST", name = "Testing", level = 4, description = "Desi
     assert!(result.is_ok());
 
     // The agent should be active
-    assert!(orch
-        .active_agents
-        .contains_key(&legacy_key("persona-agent")));
+    assert!(
+        orch.active_agents
+            .contains_key(&legacy_key("persona-agent"))
+    );
 }
 
 /// Test that spawn_agent uses bare task when persona is None
@@ -1021,9 +1024,10 @@ async fn test_spawn_agent_persona_not_found_graceful() {
         result.is_ok(),
         "spawn should succeed with fallback to bare task"
     );
-    assert!(orch
-        .active_agents
-        .contains_key(&legacy_key("unknown-persona-agent")));
+    assert!(
+        orch.active_agents
+            .contains_key(&legacy_key("unknown-persona-agent"))
+    );
 }
 
 // ==================== Agent Name Validation Tests ====================
@@ -1567,9 +1571,10 @@ async fn test_spawn_agent_runs_when_budget_uncapped() {
     let def = orch.config.agents[0].clone();
     let result = orch.spawn_agent(&def).await;
     assert!(result.is_ok(), "spawn errored: {:?}", result);
-    assert!(orch
-        .active_agents
-        .contains_key(&legacy_key("subscription-agent")));
+    assert!(
+        orch.active_agents
+            .contains_key(&legacy_key("subscription-agent"))
+    );
 }
 
 /// Helper: build a minimal config with a project-scoped `pr-reviewer`
@@ -1811,14 +1816,14 @@ fn gitea_owner_repo_for_project_resolves_or_none() {
 #[tokio::test]
 async fn reviewpr_dispatch_posts_pending_status_when_tracker_configured() {
     use axum::{
+        Router,
         extract::{Path, State},
         http::StatusCode,
         response::IntoResponse,
         routing::post,
-        Router,
     };
-    use std::sync::atomic::{AtomicUsize, Ordering as AOrdering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering as AOrdering};
     use tokio::net::TcpListener;
 
     #[derive(Default)]
@@ -1943,9 +1948,10 @@ async fn reviewpr_dispatch_sets_env_vars() {
     let mut orch = AgentOrchestrator::new(config).unwrap();
 
     orch.handle_review_pr(review_pr_task()).await.unwrap();
-    assert!(orch
-        .active_agents
-        .contains_key(&project_key("alpha", "pr-reviewer")));
+    assert!(
+        orch.active_agents
+            .contains_key(&project_key("alpha", "pr-reviewer"))
+    );
 
     // Poll for the script to exit and for the child process reaper to
     // drop it out of active_agents, then read the env dump it wrote.
@@ -2174,11 +2180,11 @@ async fn handle_review_pr_injects_per_agent_env_correctly() {
     let script_path = tmp.path().join("dump-env.sh");
     let all_dump = tmp.path().join("all.env");
     let script_body = format!(
-            "#!/bin/sh\nenv > {}\nif [ -n \"$ADF_PR_NUMBER\" ]; then env | grep '^ADF_PR_' > {}\nelse env | grep '^ADF_PUSH_' > {}\nfi\n",
-            all_dump.display(),
-            pr_dump.display(),
-            push_dump.display(),
-        );
+        "#!/bin/sh\nenv > {}\nif [ -n \"$ADF_PR_NUMBER\" ]; then env | grep '^ADF_PR_' > {}\nelse env | grep '^ADF_PUSH_' > {}\nfi\n",
+        all_dump.display(),
+        pr_dump.display(),
+        push_dump.display(),
+    );
     std::fs::write(&script_path, script_body).unwrap();
     #[cfg(unix)]
     {
@@ -2290,14 +2296,14 @@ async fn handle_review_pr_skips_missing_agents() {
 #[tokio::test]
 async fn handle_review_pr_pending_status_posted_per_agent() {
     use axum::{
+        Router,
         extract::{Path, State},
         http::StatusCode,
         response::IntoResponse,
         routing::post,
-        Router,
     };
-    use std::sync::atomic::{AtomicUsize, Ordering as AOrdering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering as AOrdering};
     use tokio::net::TcpListener;
 
     #[derive(Default)]
@@ -2392,14 +2398,14 @@ async fn handle_review_pr_pending_status_posted_per_agent() {
 #[tokio::test]
 async fn handle_review_pr_skipped_agent_does_not_post_pending() {
     use axum::{
+        Router,
         extract::{Path, State},
         http::StatusCode,
         response::IntoResponse,
         routing::post,
-        Router,
     };
-    use std::sync::atomic::{AtomicUsize, Ordering as AOrdering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering as AOrdering};
     use tokio::net::TcpListener;
 
     #[derive(Default)]
@@ -2414,11 +2420,10 @@ async fn handle_review_pr_skipped_agent_does_not_post_pending() {
         body: axum::body::Bytes,
     ) -> impl IntoResponse {
         captured.calls.fetch_add(1, AOrdering::SeqCst);
-        if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&body) {
-            if let Some(ctx) = parsed.get("context").and_then(|v| v.as_str()) {
+        if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&body)
+            && let Some(ctx) = parsed.get("context").and_then(|v| v.as_str()) {
                 captured.contexts.lock().unwrap().push(ctx.to_string());
             }
-        }
         StatusCode::CREATED
     }
 
@@ -2597,14 +2602,14 @@ async fn handle_review_pr_spawns_pr_spec_validator_when_configured() {
 #[tokio::test]
 async fn handle_review_pr_pending_status_posted_for_spec_context() {
     use axum::{
+        Router,
         extract::{Path, State},
         http::StatusCode,
         response::IntoResponse,
         routing::post,
-        Router,
     };
-    use std::sync::atomic::{AtomicUsize, Ordering as AOrdering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering as AOrdering};
     use tokio::net::TcpListener;
 
     #[derive(Default)]
@@ -2689,14 +2694,14 @@ async fn handle_review_pr_pending_status_posted_for_spec_context() {
 #[tokio::test]
 async fn handle_review_pr_spec_validator_skipped_does_not_post_pending() {
     use axum::{
+        Router,
         extract::{Path, State},
         http::StatusCode,
         response::IntoResponse,
         routing::post,
-        Router,
     };
-    use std::sync::atomic::{AtomicUsize, Ordering as AOrdering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering as AOrdering};
     use tokio::net::TcpListener;
 
     #[derive(Default)]
@@ -2711,11 +2716,10 @@ async fn handle_review_pr_spec_validator_skipped_does_not_post_pending() {
         body: axum::body::Bytes,
     ) -> impl IntoResponse {
         captured.calls.fetch_add(1, AOrdering::SeqCst);
-        if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&body) {
-            if let Some(ctx) = parsed.get("context").and_then(|v| v.as_str()) {
+        if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&body)
+            && let Some(ctx) = parsed.get("context").and_then(|v| v.as_str()) {
                 captured.contexts.lock().unwrap().push(ctx.to_string());
             }
-        }
         StatusCode::CREATED
     }
 
@@ -2952,14 +2956,14 @@ async fn handle_review_pr_spawns_pr_test_guardian_when_configured() {
 #[tokio::test]
 async fn handle_review_pr_pending_status_posted_for_test_context() {
     use axum::{
+        Router,
         extract::{Path, State},
         http::StatusCode,
         response::IntoResponse,
         routing::post,
-        Router,
     };
-    use std::sync::atomic::{AtomicUsize, Ordering as AOrdering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering as AOrdering};
     use tokio::net::TcpListener;
 
     #[derive(Default)]
@@ -3044,14 +3048,14 @@ async fn handle_review_pr_pending_status_posted_for_test_context() {
 #[tokio::test]
 async fn handle_review_pr_test_guardian_skipped_does_not_post_pending() {
     use axum::{
+        Router,
         extract::{Path, State},
         http::StatusCode,
         response::IntoResponse,
         routing::post,
-        Router,
     };
-    use std::sync::atomic::{AtomicUsize, Ordering as AOrdering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering as AOrdering};
     use tokio::net::TcpListener;
 
     #[derive(Default)]
@@ -3066,11 +3070,10 @@ async fn handle_review_pr_test_guardian_skipped_does_not_post_pending() {
         body: axum::body::Bytes,
     ) -> impl IntoResponse {
         captured.calls.fetch_add(1, AOrdering::SeqCst);
-        if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&body) {
-            if let Some(ctx) = parsed.get("context").and_then(|v| v.as_str()) {
+        if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&body)
+            && let Some(ctx) = parsed.get("context").and_then(|v| v.as_str()) {
                 captured.contexts.lock().unwrap().push(ctx.to_string());
             }
-        }
         StatusCode::CREATED
     }
 
@@ -3234,14 +3237,14 @@ async fn handle_review_pr_spawns_pr_compliance_watchdog_when_configured() {
 #[tokio::test]
 async fn handle_review_pr_pending_status_posted_for_compliance_context() {
     use axum::{
+        Router,
         extract::{Path, State},
         http::StatusCode,
         response::IntoResponse,
         routing::post,
-        Router,
     };
-    use std::sync::atomic::{AtomicUsize, Ordering as AOrdering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering as AOrdering};
     use tokio::net::TcpListener;
 
     #[derive(Default)]
@@ -3338,14 +3341,14 @@ async fn handle_review_pr_pending_status_posted_for_compliance_context() {
 #[tokio::test]
 async fn handle_review_pr_compliance_watchdog_skipped_does_not_post_pending() {
     use axum::{
+        Router,
         extract::{Path, State},
         http::StatusCode,
         response::IntoResponse,
         routing::post,
-        Router,
     };
-    use std::sync::atomic::{AtomicUsize, Ordering as AOrdering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering as AOrdering};
     use tokio::net::TcpListener;
 
     #[derive(Default)]
@@ -3360,11 +3363,10 @@ async fn handle_review_pr_compliance_watchdog_skipped_does_not_post_pending() {
         body: axum::body::Bytes,
     ) -> impl IntoResponse {
         captured.calls.fetch_add(1, AOrdering::SeqCst);
-        if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&body) {
-            if let Some(ctx) = parsed.get("context").and_then(|v| v.as_str()) {
+        if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&body)
+            && let Some(ctx) = parsed.get("context").and_then(|v| v.as_str()) {
                 captured.contexts.lock().unwrap().push(ctx.to_string());
             }
-        }
         StatusCode::CREATED
     }
 
@@ -3548,14 +3550,14 @@ async fn handle_review_pr_spawns_pr_security_sentinel_when_configured() {
 #[tokio::test]
 async fn handle_review_pr_pending_status_posted_for_security_context() {
     use axum::{
+        Router,
         extract::{Path, State},
         http::StatusCode,
         response::IntoResponse,
         routing::post,
-        Router,
     };
-    use std::sync::atomic::{AtomicUsize, Ordering as AOrdering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering as AOrdering};
     use tokio::net::TcpListener;
 
     #[derive(Default)]
@@ -3641,14 +3643,14 @@ async fn handle_review_pr_pending_status_posted_for_security_context() {
 #[tokio::test]
 async fn handle_review_pr_security_sentinel_skipped_does_not_post_pending() {
     use axum::{
+        Router,
         extract::{Path, State},
         http::StatusCode,
         response::IntoResponse,
         routing::post,
-        Router,
     };
-    use std::sync::atomic::{AtomicUsize, Ordering as AOrdering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering as AOrdering};
     use tokio::net::TcpListener;
 
     #[derive(Default)]
@@ -3663,11 +3665,10 @@ async fn handle_review_pr_security_sentinel_skipped_does_not_post_pending() {
         body: axum::body::Bytes,
     ) -> impl IntoResponse {
         captured.calls.fetch_add(1, AOrdering::SeqCst);
-        if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&body) {
-            if let Some(ctx) = parsed.get("context").and_then(|v| v.as_str()) {
+        if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&body)
+            && let Some(ctx) = parsed.get("context").and_then(|v| v.as_str()) {
                 captured.contexts.lock().unwrap().push(ctx.to_string());
             }
-        }
         StatusCode::CREATED
     }
 

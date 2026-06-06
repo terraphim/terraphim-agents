@@ -10,8 +10,8 @@ use crate::dispatcher::DispatchTask;
 #[cfg(feature = "quickwit")]
 use crate::quickwit;
 use crate::{
-    config, dispatcher, post_merge_gate, pr_gate, pr_poller, pr_review, truncate_for_issue,
-    AgentOrchestrator, OrchestratorError,
+    AgentOrchestrator, OrchestratorError, config, dispatcher, post_merge_gate, pr_gate, pr_poller,
+    pr_review, truncate_for_issue,
 };
 
 impl AgentOrchestrator {
@@ -183,24 +183,25 @@ impl AgentOrchestrator {
                 );
                 if has_verdict
                     && let Some(rc) = pr_poller::latest_reviewer_comment(&comments)
-                        && let Ok(v) = pr_review::parse_verdict(&rc.body, rc.id) {
-                            let verdict_str = match &outcome {
-                                pr_poller::EvaluationOutcome::Merge { .. } => "GO",
-                                _ if v.p0_count > 0 => "NO-GO",
-                                _ => "CONDITIONAL",
-                            };
-                            let event = quickwit::OrchestratorEvent::PrReviewed {
-                                pr_number: pr.number,
-                                project: project_id.to_string(),
-                                head_sha: pr.head_sha.clone(),
-                                reviewer_login: rc.user_login.clone(),
-                                confidence: v.confidence,
-                                p0_count: v.p0_count,
-                                p1_count: v.p1_count,
-                                verdict: verdict_str.to_string(),
-                            };
-                            let _ = sink.emit_event(project_id, event).await;
-                        }
+                    && let Ok(v) = pr_review::parse_verdict(&rc.body, rc.id)
+                {
+                    let verdict_str = match &outcome {
+                        pr_poller::EvaluationOutcome::Merge { .. } => "GO",
+                        _ if v.p0_count > 0 => "NO-GO",
+                        _ => "CONDITIONAL",
+                    };
+                    let event = quickwit::OrchestratorEvent::PrReviewed {
+                        pr_number: pr.number,
+                        project: project_id.to_string(),
+                        head_sha: pr.head_sha.clone(),
+                        reviewer_login: rc.user_login.clone(),
+                        confidence: v.confidence,
+                        p0_count: v.p0_count,
+                        p1_count: v.p1_count,
+                        verdict: verdict_str.to_string(),
+                    };
+                    let _ = sink.emit_event(project_id, event).await;
+                }
             }
 
             match outcome {
@@ -326,19 +327,20 @@ impl AgentOrchestrator {
         if let Some(prev) = self
             .remediation_attempts
             .last_confidence(project_id, pr_number)
-            && confidence <= prev {
-                self.escalate_review(
-                    project_id,
-                    pr_number,
-                    head_sha,
-                    &format!(
-                        "remediation confidence not improving ({confidence}/5 <= {prev}/5); \
+            && confidence <= prev
+        {
+            self.escalate_review(
+                project_id,
+                pr_number,
+                head_sha,
+                &format!(
+                    "remediation confidence not improving ({confidence}/5 <= {prev}/5); \
                          escalating to human review"
-                    ),
-                )
-                .await;
-                return;
-            }
+                ),
+            )
+            .await;
+            return;
+        }
 
         // 3. Attempt budget across head SHAs.
         let attempt = self.remediation_attempts.count(project_id, pr_number);

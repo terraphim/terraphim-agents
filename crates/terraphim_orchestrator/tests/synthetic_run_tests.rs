@@ -11,8 +11,8 @@ use std::process::ExitCode;
 
 use terraphim_orchestrator::config::{AgentDefinition, AgentLayer};
 use terraphim_orchestrator::{
-    run_synthetic, run_synthetic_with_findings, CompoundReviewConfig, NightwatchConfig,
-    OrchestratorConfig, SyntheticEvent,
+    CompoundReviewConfig, NightwatchConfig, OrchestratorConfig, SyntheticEvent, run_synthetic,
+    run_synthetic_with_findings,
 };
 
 const PROJECT: &str = "demo";
