@@ -2421,9 +2421,10 @@ async fn handle_review_pr_skipped_agent_does_not_post_pending() {
     ) -> impl IntoResponse {
         captured.calls.fetch_add(1, AOrdering::SeqCst);
         if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&body)
-            && let Some(ctx) = parsed.get("context").and_then(|v| v.as_str()) {
-                captured.contexts.lock().unwrap().push(ctx.to_string());
-            }
+            && let Some(ctx) = parsed.get("context").and_then(|v| v.as_str())
+        {
+            captured.contexts.lock().unwrap().push(ctx.to_string());
+        }
         StatusCode::CREATED
     }
 
@@ -2717,9 +2718,10 @@ async fn handle_review_pr_spec_validator_skipped_does_not_post_pending() {
     ) -> impl IntoResponse {
         captured.calls.fetch_add(1, AOrdering::SeqCst);
         if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&body)
-            && let Some(ctx) = parsed.get("context").and_then(|v| v.as_str()) {
-                captured.contexts.lock().unwrap().push(ctx.to_string());
-            }
+            && let Some(ctx) = parsed.get("context").and_then(|v| v.as_str())
+        {
+            captured.contexts.lock().unwrap().push(ctx.to_string());
+        }
         StatusCode::CREATED
     }
 
@@ -3071,9 +3073,10 @@ async fn handle_review_pr_test_guardian_skipped_does_not_post_pending() {
     ) -> impl IntoResponse {
         captured.calls.fetch_add(1, AOrdering::SeqCst);
         if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&body)
-            && let Some(ctx) = parsed.get("context").and_then(|v| v.as_str()) {
-                captured.contexts.lock().unwrap().push(ctx.to_string());
-            }
+            && let Some(ctx) = parsed.get("context").and_then(|v| v.as_str())
+        {
+            captured.contexts.lock().unwrap().push(ctx.to_string());
+        }
         StatusCode::CREATED
     }
 
@@ -3364,9 +3367,10 @@ async fn handle_review_pr_compliance_watchdog_skipped_does_not_post_pending() {
     ) -> impl IntoResponse {
         captured.calls.fetch_add(1, AOrdering::SeqCst);
         if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&body)
-            && let Some(ctx) = parsed.get("context").and_then(|v| v.as_str()) {
-                captured.contexts.lock().unwrap().push(ctx.to_string());
-            }
+            && let Some(ctx) = parsed.get("context").and_then(|v| v.as_str())
+        {
+            captured.contexts.lock().unwrap().push(ctx.to_string());
+        }
         StatusCode::CREATED
     }
 
@@ -3666,9 +3670,10 @@ async fn handle_review_pr_security_sentinel_skipped_does_not_post_pending() {
     ) -> impl IntoResponse {
         captured.calls.fetch_add(1, AOrdering::SeqCst);
         if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&body)
-            && let Some(ctx) = parsed.get("context").and_then(|v| v.as_str()) {
-                captured.contexts.lock().unwrap().push(ctx.to_string());
-            }
+            && let Some(ctx) = parsed.get("context").and_then(|v| v.as_str())
+        {
+            captured.contexts.lock().unwrap().push(ctx.to_string());
+        }
         StatusCode::CREATED
     }
 

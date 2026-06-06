@@ -255,9 +255,10 @@ fn parse_agent_names_from_toml(path: &Path) -> Result<Vec<String>> {
     for line in content.lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix("name = \"")
-            && let Some(name) = rest.strip_suffix('"') {
-                names.push(name.to_string());
-            }
+            && let Some(name) = rest.strip_suffix('"')
+        {
+            names.push(name.to_string());
+        }
     }
     Ok(names)
 }
@@ -305,9 +306,10 @@ fn resolve_secret(local: bool, explicit: Option<&str>, host: &str) -> Result<Str
         return Ok(s.to_string());
     }
     if let Ok(s) = std::env::var("ADF_WEBHOOK_SECRET")
-        && !s.is_empty() {
-            return Ok(s);
-        }
+        && !s.is_empty()
+    {
+        return Ok(s);
+    }
     if local {
         // Read secret from local config files
         if let Some(config_path) = discover_local_config() {
@@ -315,9 +317,10 @@ fn resolve_secret(local: bool, explicit: Option<&str>, host: &str) -> Result<Str
                 .with_context(|| format!("Failed to read {}", config_path.display()))?;
             for line in content.lines() {
                 if let Some(rest) = line.trim().strip_prefix("secret = \"")
-                    && let Some(secret) = rest.strip_suffix('"') {
-                        return Ok(secret.to_string());
-                    }
+                    && let Some(secret) = rest.strip_suffix('"')
+                {
+                    return Ok(secret.to_string());
+                }
             }
         }
         bail!(
@@ -387,18 +390,21 @@ const DEFAULT_SOCKET_PATH: &str = "/tmp/adf-ctl.sock";
 #[cfg(unix)]
 fn resolve_socket_path() -> Result<PathBuf> {
     if let Ok(p) = std::env::var("ADF_DIRECT_SOCKET")
-        && !p.is_empty() {
-            return Ok(PathBuf::from(p));
-        }
+        && !p.is_empty()
+    {
+        return Ok(PathBuf::from(p));
+    }
     if let Some(config_path) = discover_local_config()
-        && let Some(path) = parse_socket_path_from_toml(&config_path) {
-            return Ok(path);
-        }
+        && let Some(path) = parse_socket_path_from_toml(&config_path)
+    {
+        return Ok(path);
+    }
     if let Ok(orch_path) = std::env::var("ADF_ORCHESTRATOR_TOML")
         && !orch_path.is_empty()
-            && let Some(path) = parse_socket_path_from_toml(Path::new(&orch_path)) {
-                return Ok(path);
-            }
+        && let Some(path) = parse_socket_path_from_toml(Path::new(&orch_path))
+    {
+        return Ok(path);
+    }
     let orch_toml = Path::new("/opt/ai-dark-factory/orchestrator.toml");
     if let Some(path) = parse_socket_path_from_toml(orch_toml) {
         return Ok(path);
@@ -1116,11 +1122,13 @@ fn parse_context(context: &str) -> Result<std::collections::HashMap<String, Stri
     let mut map = std::collections::HashMap::new();
     for token in context.split_whitespace() {
         if let Some((key, value)) = token.split_once('=')
-            && !key.is_empty() && !value.is_empty() {
-                validate_flow_context_atom("key", key)?;
-                validate_flow_context_atom("value", value)?;
-                map.insert(key.to_string(), value.to_string());
-            }
+            && !key.is_empty()
+            && !value.is_empty()
+        {
+            validate_flow_context_atom("key", key)?;
+            validate_flow_context_atom("value", value)?;
+            map.insert(key.to_string(), value.to_string());
+        }
     }
     Ok(map)
 }

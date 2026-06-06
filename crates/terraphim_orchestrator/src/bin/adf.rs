@@ -818,8 +818,6 @@ async fn run_local_agent(agent_name: &str, cwd: PathBuf) -> ExitCode {
         }
     });
 
-    
-
     match handle.wait().await {
         Ok(status) => {
             tracing::info!(agent = %agent_name, status = %status, "agent exited");
@@ -956,22 +954,20 @@ async fn main() -> ExitCode {
             config,
             strict_permissions,
         } => {
-            if strict_permissions
-                && let Err(e) = check_file_permissions(&config) {
-                    eprintln!("{e}");
-                    return ExitCode::from(1);
-                }
+            if strict_permissions && let Err(e) = check_file_permissions(&config) {
+                eprintln!("{e}");
+                return ExitCode::from(1);
+            }
             run_check(config)
         }
         Cli::Run {
             config,
             strict_permissions,
         } => {
-            if strict_permissions
-                && let Err(e) = check_file_permissions(&config) {
-                    eprintln!("{e}");
-                    return ExitCode::from(1);
-                }
+            if strict_permissions && let Err(e) = check_file_permissions(&config) {
+                eprintln!("{e}");
+                return ExitCode::from(1);
+            }
             tracing::info!(config = %config.display(), "loading orchestrator config");
 
             let mut orchestrator = match AgentOrchestrator::from_config_file(&config) {
