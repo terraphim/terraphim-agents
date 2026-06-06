@@ -3870,15 +3870,21 @@ task = "test"
 
     #[test]
     fn expand_env_vars_substitutes_set_variable() {
-        std::env::set_var("_TEST_EXPAND_VAR_1546", "my_secret_value");
+        unsafe {
+            std::env::set_var("_TEST_EXPAND_VAR_1546", "my_secret_value");
+        }
         let result = expand_env_vars("secret = \"${_TEST_EXPAND_VAR_1546}\"");
         assert_eq!(result, "secret = \"my_secret_value\"");
-        std::env::remove_var("_TEST_EXPAND_VAR_1546");
+        unsafe {
+            std::env::remove_var("_TEST_EXPAND_VAR_1546");
+        }
     }
 
     #[test]
     fn expand_env_vars_empty_string_for_unset_variable() {
-        std::env::remove_var("_TEST_UNSET_VAR_1546");
+        unsafe {
+            std::env::remove_var("_TEST_UNSET_VAR_1546");
+        }
         let result = expand_env_vars("secret = \"${_TEST_UNSET_VAR_1546}\"");
         // Unset variable expands to empty string
         assert_eq!(result, "secret = \"\"");

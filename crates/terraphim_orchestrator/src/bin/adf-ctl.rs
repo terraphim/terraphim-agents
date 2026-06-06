@@ -1448,14 +1448,20 @@ mod tests {
 
     #[test]
     fn test_resolve_secret() {
-        std::env::remove_var("ADF_WEBHOOK_SECRET");
+        unsafe {
+            std::env::remove_var("ADF_WEBHOOK_SECRET");
+        }
         let result = resolve_secret(false, Some("mysecret"), "unused-host-in-unit-test");
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), "mysecret");
 
-        std::env::set_var("ADF_WEBHOOK_SECRET", "env-secret");
+        unsafe {
+            std::env::set_var("ADF_WEBHOOK_SECRET", "env-secret");
+        }
         let result = resolve_secret(false, None, "unused-host-in-unit-test");
-        std::env::remove_var("ADF_WEBHOOK_SECRET");
+        unsafe {
+            std::env::remove_var("ADF_WEBHOOK_SECRET");
+        }
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), "env-secret");
     }

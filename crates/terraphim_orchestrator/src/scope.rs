@@ -1010,7 +1010,9 @@ mod tests {
         // Clear GIT_INDEX_FILE so git commands use their own index.
         // During pre-commit hooks, git sets this to a lock file which
         // causes git operations in test temp repos to fail.
-        std::env::remove_var("GIT_INDEX_FILE");
+        unsafe {
+            std::env::remove_var("GIT_INDEX_FILE");
+        }
 
         let temp_dir = TempDir::new().expect("failed to create temp dir");
         let repo_path = temp_dir.path().to_path_buf();
@@ -1437,7 +1439,9 @@ pub mod test_support {
     /// commit. Returns the `TempDir` (caller owns the lifetime) and
     /// the repo path.
     pub fn setup_git_repo() -> (TempDir, PathBuf) {
-        std::env::remove_var("GIT_INDEX_FILE");
+        unsafe {
+            std::env::remove_var("GIT_INDEX_FILE");
+        }
 
         let temp_dir = TempDir::new().expect("failed to create temp dir");
         let repo_path = temp_dir.path().to_path_buf();

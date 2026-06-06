@@ -346,7 +346,9 @@ task = "Run safety checks"
     #[test]
     fn discover_and_load_expands_env_vars() {
         let tmp = TempDir::new().unwrap();
-        std::env::set_var("TEST_ADF_PROJECT_ID", "env-project-id");
+        unsafe {
+            std::env::set_var("TEST_ADF_PROJECT_ID", "env-project-id");
+        }
         let project_dir = temp_project_with_adf(
             &tmp,
             r#"
@@ -359,7 +361,9 @@ name = "Test"
             .unwrap()
             .expect("adf.toml must be found");
         assert_eq!(result.project_id, "env-project-id");
-        std::env::remove_var("TEST_ADF_PROJECT_ID");
+        unsafe {
+            std::env::remove_var("TEST_ADF_PROJECT_ID");
+        }
     }
 
     #[test]

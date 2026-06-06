@@ -202,7 +202,9 @@ mod tests {
 
     #[test]
     fn test_rate_limiter_enabled_by_default() {
-        std::env::remove_var("RATE_LIMIT_BACKOFF_ENABLED");
+        unsafe {
+            std::env::remove_var("RATE_LIMIT_BACKOFF_ENABLED");
+        }
         let limiter = RateLimiter::new();
         assert!(limiter.is_enabled());
         assert!(!limiter.is_rate_limited("test-provider"));
