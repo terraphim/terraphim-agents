@@ -1407,7 +1407,7 @@ mod tests {
     // Direct FFI to `getuid(2)` so we do not pull `nix` or `libc`
     // crates just for one test. Linux only.
     #[cfg(target_os = "linux")]
-    extern "C" {
+    unsafe extern "C" {
         #[link_name = "getuid"]
         fn libc_getuid() -> u32;
     }
