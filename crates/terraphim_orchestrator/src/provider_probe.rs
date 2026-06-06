@@ -113,8 +113,8 @@ impl ProviderHealthMap {
             // Skip probing models whose circuit breaker is already Open.
             // Probing a known-unhealthy provider wastes tokens and spawns
             // processes that will likely timeout and leak.
-            if let Some(breaker) = self.breakers.get(&key) {
-                if matches!(breaker.state(), CircuitState::Open) {
+            if let Some(breaker) = self.breakers.get(&key)
+                && matches!(breaker.state(), CircuitState::Open) {
                     debug!(
                         cli = ?rule.cli_basename(),
                         provider = %rule.provider,
@@ -123,10 +123,9 @@ impl ProviderHealthMap {
                     );
                     continue;
                 }
-            }
 
-            if let Some(ref rate_limiter) = self.rate_limiter {
-                if rate_limiter.is_rate_limited(&rule.provider) {
+            if let Some(ref rate_limiter) = self.rate_limiter
+                && rate_limiter.is_rate_limited(&rule.provider) {
                     debug!(
                         provider = %rule.provider,
                         model = %rule.model,
@@ -134,7 +133,6 @@ impl ProviderHealthMap {
                     );
                     continue;
                 }
-            }
 
             let provider = rule.provider.clone();
             let model = rule.model.clone();
@@ -313,15 +311,14 @@ impl ProviderHealthMap {
         // Also check circuit breakers for providers not in probe results
         let mut cb_providers: HashMap<String, (usize, usize)> = HashMap::new();
         for (key, breaker) in &self.breakers {
-            if let Some(provider) = key.split(':').next() {
-                if !unhealthy.contains(&provider.to_string()) {
+            if let Some(provider) = key.split(':').next()
+                && !unhealthy.contains(&provider.to_string()) {
                     let entry = cb_providers.entry(provider.to_string()).or_insert((0, 0));
                     entry.0 += 1;
                     if breaker.should_allow() {
                         entry.1 += 1;
                     }
                 }
-            }
         }
 
         for (name, (total, healthy)) in cb_providers {

@@ -146,8 +146,8 @@ impl AgentOrchestrator {
         // candidate pool, but this check guarantees the spawn never runs
         // against a banned static `model` even if the config was mutated
         // at runtime or a future refactor drops the routing filter.
-        if let Some(static_model) = def.model.as_deref() {
-            if !config::is_allowed_provider(static_model) {
+        if let Some(static_model) = def.model.as_deref()
+            && !config::is_allowed_provider(static_model) {
                 warn!(
                     agent = %def.name,
                     pr_number,
@@ -157,7 +157,6 @@ impl AgentOrchestrator {
                 );
                 return Ok(false);
             }
-        }
 
         // === BUDGET GATE ===
         let budget_verdict = self.cost_tracker.check(&def.name);
@@ -414,8 +413,8 @@ impl AgentOrchestrator {
         // build-runner is bash-only (no LLM), so def.model is normally None
         // and this gate is a no-op. The check is retained for defence in
         // depth so a future config that mis-sets `model` cannot bypass C1/C3.
-        if let Some(static_model) = def.model.as_deref() {
-            if !config::is_allowed_provider(static_model) {
+        if let Some(static_model) = def.model.as_deref()
+            && !config::is_allowed_provider(static_model) {
                 warn!(
                     agent = %def.name,
                     pr_number,
@@ -425,7 +424,6 @@ impl AgentOrchestrator {
                 );
                 return Ok(false);
             }
-        }
 
         // === BUDGET GATE ===
         let budget_verdict = self.cost_tracker.check(&def.name);
@@ -753,8 +751,8 @@ impl AgentOrchestrator {
         // build-runner is bash-only (no LLM), so def.model is normally None
         // and this gate is a no-op. The check is retained for defence in
         // depth so a future config that mis-sets `model` cannot bypass C1/C3.
-        if let Some(static_model) = def.model.as_deref() {
-            if !config::is_allowed_provider(static_model) {
+        if let Some(static_model) = def.model.as_deref()
+            && !config::is_allowed_provider(static_model) {
                 warn!(
                     agent = %def.name,
                     project = %project,
@@ -763,7 +761,6 @@ impl AgentOrchestrator {
                 );
                 return Ok(());
             }
-        }
 
         // === BUDGET GATE ===
         // build-runner has no LLM cost but the budget tracker still records

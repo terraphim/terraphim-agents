@@ -128,7 +128,7 @@ impl AgentOrchestrator {
                         );
 
                         // 1. Post structured summary to Gitea
-                        if let (Some(ref poster), Some(issue)) =
+                        if let (Some(poster), Some(issue)) =
                             (&self.output_poster, self.config.compound_review.gitea_issue)
                         {
                             let report = result.format_report();
@@ -188,8 +188,8 @@ impl AgentOrchestrator {
         }
 
         // 13. D-2: Re-probe providers if cached results are stale
-        if self.provider_health.is_stale() {
-            if let Some(ref kg_router) = self.kg_router {
+        if self.provider_health.is_stale()
+            && let Some(ref kg_router) = self.kg_router {
                 self.provider_health.probe_all(kg_router).await;
                 if let Some(ref dir) = self
                     .config
@@ -213,7 +213,6 @@ impl AgentOrchestrator {
                         .await;
                 }
             }
-        }
 
         // 14. Update last_tick_time and increment tick counter
         self.last_tick_time = chrono::Utc::now();
@@ -228,11 +227,10 @@ impl AgentOrchestrator {
         // memory via record_telemetry; persist here so hour/day counters
         // carry across restarts (cf. with_persistence at construction).
         // Skip when no tracker was configured.
-        if let Some(tracker) = self.provider_budget_tracker.as_ref() {
-            if let Err(e) = tracker.persist() {
+        if let Some(tracker) = self.provider_budget_tracker.as_ref()
+            && let Err(e) = tracker.persist() {
                 warn!(error = %e, "failed to persist provider budget snapshot");
             }
-        }
 
         // Archive stale learnings periodically
         if self
@@ -323,11 +321,9 @@ impl AgentOrchestrator {
         if self
             .tick_count
             .is_multiple_of(self.config.gate_reconcile_interval_ticks as u64)
-        {
-            if let Err(e) = self.reconcile_pr_gates().await {
+            && let Err(e) = self.reconcile_pr_gates().await {
                 warn!(error = %e, "reconcile_pr_gates failed");
             }
-        }
 
         // 18. ROC v1 Step F: poll open PRs for reviewer verdicts and enqueue
         // AutoMerge for any PR that clears every gate. Runs AFTER the
@@ -1011,13 +1007,11 @@ impl AgentOrchestrator {
 
             // Disarm worktree guard on success so it doesn't conflict with
             // the explicit cleanup below.
-            if status.success() {
-                if let Some(agent) = self.active_agents.get_mut(&key) {
-                    if let Some(guard) = agent.worktree_guard.take() {
+            if status.success()
+                && let Some(agent) = self.active_agents.get_mut(&key)
+                    && let Some(guard) = agent.worktree_guard.take() {
                         guard.keep();
                     }
-                }
-            }
 
             self.active_agents.remove(&key);
 
@@ -1045,11 +1039,10 @@ impl AgentOrchestrator {
                                 fallback_def.provider = Some(healthy_route.provider.clone());
                                 // Extract CLI tool from the action template so the retry uses
                                 // the correct CLI for the fallback provider (e.g. opencode for kimi).
-                                if let Some(ref action) = healthy_route.action {
-                                    if let Some(cli) = action.split_whitespace().next() {
+                                if let Some(ref action) = healthy_route.action
+                                    && let Some(cli) = action.split_whitespace().next() {
                                         fallback_def.cli_tool = cli.to_string();
                                     }
-                                }
                                 fallback_def.fallback_provider = None;
                                 fallback_def.fallback_model = None;
                                 // KG router already filtered for healthy routes;

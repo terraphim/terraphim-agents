@@ -179,11 +179,10 @@ impl ProjectAdfConfig {
 
         while let Some(dir) = current {
             let terraphim_dir = dir.join(".terraphim");
-            if terraphim_dir.is_dir() {
-                if let Ok(canonical) = terraphim_dir.canonicalize() {
+            if terraphim_dir.is_dir()
+                && let Ok(canonical) = terraphim_dir.canonicalize() {
                     return Some(canonical);
                 }
-            }
             current = dir.parent().map(|p| p.to_path_buf());
         }
 

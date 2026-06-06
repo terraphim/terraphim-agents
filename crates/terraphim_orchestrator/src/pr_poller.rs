@@ -547,11 +547,10 @@ impl PrPollRateLimiter {
     /// callers are serialised by `&mut self`.
     pub fn allow(&mut self, project: &str, pr_number: u64, now: Instant) -> bool {
         let key = (project.to_string(), pr_number);
-        if let Some(prev) = self.last_poll.get(&key) {
-            if now.duration_since(*prev) < self.min_interval {
+        if let Some(prev) = self.last_poll.get(&key)
+            && now.duration_since(*prev) < self.min_interval {
                 return false;
             }
-        }
         self.last_poll.insert(key, now);
         true
     }

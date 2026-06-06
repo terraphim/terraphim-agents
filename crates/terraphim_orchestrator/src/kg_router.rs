@@ -197,8 +197,8 @@ impl KgRouter {
         let raw = self.route_agent_raw(task_description);
 
         if let Some(ref d) = raw {
-            if let Some(default) = default_tier {
-                if d.matched_concept != default {
+            if let Some(default) = default_tier
+                && d.matched_concept != default {
                     if d.confidence > 0.7 {
                         info!(
                             concept = %d.matched_concept,
@@ -216,7 +216,6 @@ impl KgRouter {
                     );
                     return self.decision_for_concept(default);
                 }
-            }
             return raw;
         }
 

@@ -117,14 +117,13 @@ impl AgentOrchestrator {
             "### Finding\n\n{}\n\n",
             Self::sanitise_for_body(&finding.finding)
         ));
-        if let Some(ref suggestion) = finding.suggestion {
-            if !suggestion.is_empty() {
+        if let Some(ref suggestion) = finding.suggestion
+            && !suggestion.is_empty() {
                 body.push_str(&format!(
                     "### Suggested Fix\n\n{}\n",
                     Self::sanitise_for_body(suggestion)
                 ));
             }
-        }
 
         // Skip labels for now - Gitea API has issues with label format
         // TODO: Fix labels format for Gitea API

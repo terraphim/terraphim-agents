@@ -165,8 +165,8 @@ impl AgentOrchestrator {
             if event.cost_usd > 0.0 {
                 self.cost_tracker.record_cost(agent_name, event.cost_usd);
 
-                if let Some(tracker) = self.provider_budget_tracker.as_ref() {
-                    if let Some(provider_key) =
+                if let Some(tracker) = self.provider_budget_tracker.as_ref()
+                    && let Some(provider_key) =
                         provider_budget::provider_key_for_model(&event.model)
                     {
                         let verdict = tracker.record_cost(provider_key, event.cost_usd);
@@ -184,7 +184,6 @@ impl AgentOrchestrator {
                             );
                         }
                     }
-                }
             }
 
             // Send to Quickwit for cost-aware routing analytics

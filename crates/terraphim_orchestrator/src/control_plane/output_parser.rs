@@ -338,12 +338,11 @@ pub fn parse_opencode_output(stdout: &str, session_id: &str, model: &str) -> Vec
             continue;
         }
 
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
-            if value.get("type").and_then(|v| v.as_str()) == Some("step_start") {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(line)
+            && value.get("type").and_then(|v| v.as_str()) == Some("step_start") {
                 start_ts = value.get("timestamp").and_then(|v| v.as_i64());
                 continue;
             }
-        }
 
         if let ParsedOutput::Completion(event) =
             parse_opencode_line(line, session_id, model, start_ts)

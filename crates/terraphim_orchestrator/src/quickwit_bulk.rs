@@ -192,9 +192,9 @@ impl QuickwitEsBulkSink {
         if error_count > 0 {
             // Log details of failed items
             for item in &bulk_response.items {
-                if let Some(idx) = &item.index {
-                    if idx.status >= 400 {
-                        if let Some(error) = &idx.error {
+                if let Some(idx) = &item.index
+                    && idx.status >= 400
+                        && let Some(error) = &idx.error {
                             warn!(
                                 index = %idx.index,
                                 id = %idx.id,
@@ -204,8 +204,6 @@ impl QuickwitEsBulkSink {
                                 "bulk item failed"
                             );
                         }
-                    }
-                }
             }
         }
 

@@ -487,12 +487,11 @@ impl RoutingDecisionEngine {
         let mut provider_budget_influenced = false;
         if !near_exhaustion_keys.is_empty() {
             for (i, cand) in all_candidates.iter().enumerate() {
-                if let Some(key) = provider_key_for_model(&cand.model) {
-                    if near_exhaustion_keys.iter().any(|k| k == key) {
+                if let Some(key) = provider_key_for_model(&cand.model)
+                    && near_exhaustion_keys.iter().any(|k| k == key) {
                         pressured_scores[i] *= 0.6;
                         provider_budget_influenced = true;
                     }
-                }
             }
         }
 

@@ -41,11 +41,10 @@ impl AgentOrchestrator {
                 // Skip if agent already fired at this schedule occurrence.
                 // Keyed by (project, name) so a same-named agent in another
                 // project (repo-local implementation-swarm) dedups separately.
-                if let Some(last_fire) = self.last_cron_fire.get(&crate::agent_key(def)) {
-                    if next_fire <= *last_fire {
+                if let Some(last_fire) = self.last_cron_fire.get(&crate::agent_key(def))
+                    && next_fire <= *last_fire {
                         return None;
                     }
-                }
                 Some((def.clone(), next_fire))
             })
             .collect();
@@ -230,15 +229,13 @@ impl AgentOrchestrator {
                     .iter()
                     .find(|a| a.name == alert.agent_name)
                     .cloned()
-                {
-                    if let Err(e) = self.spawn_agent(&def).await {
+                    && let Err(e) = self.spawn_agent(&def).await {
                         error!(
                             agent = %alert.agent_name,
                             error = %e,
                             "failed to restart agent after drift correction"
                         );
                     }
-                }
             }
             CorrectionAction::PauseAndEscalate(msg) => {
                 error!(

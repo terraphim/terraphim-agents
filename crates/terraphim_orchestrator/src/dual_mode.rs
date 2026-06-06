@@ -217,8 +217,8 @@ impl DualModeOrchestrator {
                     ),
                 }
             }
-        } else if let Some(ref workflow) = config.workflow {
-            if workflow.enabled {
+        } else if let Some(ref workflow) = config.workflow
+            && workflow.enabled {
                 match create_tracker(workflow) {
                     Ok(tracker) => {
                         running_trackers.insert(
@@ -232,7 +232,6 @@ impl DualModeOrchestrator {
                     Err(e) => warn!("failed to create issue tracker: {}", e),
                 }
             }
-        }
 
         let issue_mode = if running_trackers.is_empty() {
             None

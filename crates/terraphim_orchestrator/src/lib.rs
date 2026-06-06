@@ -479,9 +479,9 @@ pub(crate) fn parse_reset_time(quota_line: &str) -> Option<Instant> {
             let after_digits = &rest[digits.len()..];
             let is_pm = after_digits.starts_with("pm");
             let is_am = after_digits.starts_with("am");
-            if is_pm || is_am {
-                if let Ok(h) = digits.parse::<u32>() {
-                    if h <= 12 {
+            if (is_pm || is_am)
+                && let Ok(h) = digits.parse::<u32>()
+                    && h <= 12 {
                         let hour_24 = match (h, is_pm) {
                             (12, true) => 12,
                             (12, false) => 0,
@@ -509,8 +509,6 @@ pub(crate) fn parse_reset_time(quota_line: &str) -> Option<Instant> {
                             }
                         }
                     }
-                }
-            }
         }
     }
 
@@ -519,8 +517,7 @@ pub(crate) fn parse_reset_time(quota_line: &str) -> Option<Instant> {
         if let Some(time_str) = rest
             .strip_suffix(" utc")
             .or_else(|| rest.strip_suffix(" utc."))
-        {
-            if let Ok(hour_min) = chrono::NaiveTime::parse_from_str(time_str.trim(), "%H:%M") {
+            && let Ok(hour_min) = chrono::NaiveTime::parse_from_str(time_str.trim(), "%H:%M") {
                 let now = chrono::Utc::now();
                 let mut target_date = now.date_naive();
                 let target = target_date.and_time(hour_min);
@@ -537,7 +534,6 @@ pub(crate) fn parse_reset_time(quota_line: &str) -> Option<Instant> {
                 let delta = (target_utc - now).to_std().ok()?;
                 return Some(Instant::now() + delta);
             }
-        }
     }
 
     if line.contains("resets ") {
@@ -684,11 +680,10 @@ pub(crate) fn build_spawn_context_for_agent(
             .with_env("GITEA_OWNER", gitea.owner.clone())
             .with_env("GITEA_REPO", gitea.repo.clone());
     }
-    if let Some(poster) = output_poster {
-        if let Some(token) = poster.agent_token(pid, &def.name) {
+    if let Some(poster) = output_poster
+        && let Some(token) = poster.agent_token(pid, &def.name) {
             ctx = ctx.with_env("GITEA_TOKEN", token.to_string());
         }
-    }
     ctx
 }
 
@@ -1074,11 +1069,10 @@ impl AgentOrchestrator {
                 counts: HashMap::new(),
                 last_failure_unix_secs: HashMap::new(),
             };
-            if let Ok(json) = serde_json::to_string(&state) {
-                if let Err(e) = std::fs::write(&path, json) {
+            if let Ok(json) = serde_json::to_string(&state)
+                && let Err(e) = std::fs::write(&path, json) {
                     warn!(error = %e, "failed to persist restart state");
                 }
-            }
         }
     }
 
@@ -1140,13 +1134,12 @@ impl AgentOrchestrator {
         let now = chrono::Utc::now().timestamp();
         let window = self.restart_budget_window_secs();
         let last_failure = self.restart_last_failure_unix_secs.get(key).copied();
-        if let Some(last) = last_failure {
-            if now.saturating_sub(last) > window {
+        if let Some(last) = last_failure
+            && now.saturating_sub(last) > window {
                 self.restart_counts.remove(key);
                 self.restart_last_failure_unix_secs.remove(key);
                 self.save_restart_state();
             }
-        }
         self.restart_counts.get(key).copied().unwrap_or(0)
     }
 
@@ -1249,8 +1242,7 @@ impl AgentOrchestrator {
             .routing
             .as_ref()
             .is_some_and(|r| r.probe_on_startup)
-        {
-            if let Some(ref kg_router) = self.kg_router {
+            && let Some(ref kg_router) = self.kg_router {
                 info!("running startup provider probe via KG action:: templates");
                 self.provider_health.probe_all(kg_router).await;
 
@@ -1260,11 +1252,9 @@ impl AgentOrchestrator {
                     .routing
                     .as_ref()
                     .and_then(|r| r.probe_results_dir.clone())
-                {
-                    if let Err(e) = self.provider_health.save_results(dir).await {
+                    && let Err(e) = self.provider_health.save_results(dir).await {
                         warn!(error = %e, "failed to save probe results");
                     }
-                }
 
                 // Send probe results to Quickwit for cost-aware routing
                 if let Some(ref sink) = self.quickwit_sink {
@@ -1279,7 +1269,6 @@ impl AgentOrchestrator {
                         .await;
                 }
             }
-        }
 
         // Restore persisted telemetry from previous runs
         self.restore_telemetry().await;
@@ -1567,11 +1556,10 @@ impl AgentOrchestrator {
 
         // Graceful shutdown of all agents
         self.persist_telemetry();
-        if let Some(tracker) = self.provider_budget_tracker.as_ref() {
-            if let Err(e) = tracker.persist() {
+        if let Some(tracker) = self.provider_budget_tracker.as_ref()
+            && let Err(e) = tracker.persist() {
                 warn!(error = %e, "failed to persist provider budget snapshot during shutdown");
             }
-        }
         self.shutdown_all_agents().await;
         Ok(())
     }
@@ -1773,20 +1761,16 @@ impl AgentOrchestrator {
                 .as_ref()
                 .or(self.config.quickwit.as_ref())
                 .cloned()
-            {
-                if cfg.enabled {
+                && cfg.enabled {
                     out.push((project.id.clone(), cfg));
                 }
-            }
         }
 
-        if self.config.projects.is_empty() {
-            if let Some(cfg) = self.config.quickwit.as_ref().cloned() {
-                if cfg.enabled {
+        if self.config.projects.is_empty()
+            && let Some(cfg) = self.config.quickwit.as_ref().cloned()
+                && cfg.enabled {
                     out.push((crate::dispatcher::LEGACY_PROJECT_ID.to_string(), cfg));
                 }
-            }
-        }
 
         out
     }
@@ -1922,11 +1906,10 @@ impl AgentOrchestrator {
                 "- [{}] {} (trust: {}, verified {}x)\n",
                 l.category, l.summary, l.trust_level, l.effective_count
             ));
-            if let Some(ref details) = l.details {
-                if let Some(first_line) = details.lines().next() {
+            if let Some(ref details) = l.details
+                && let Some(first_line) = details.lines().next() {
                     section.push_str(&format!("  > {}\n", first_line));
                 }
-            }
         }
 
         if section.len() > max_tokens {
@@ -1961,11 +1944,10 @@ impl AgentOrchestrator {
             roots.push(dir.to_path_buf());
         }
 
-        if let Some(dir) = configured {
-            if !roots.iter().any(|r| r == dir) {
+        if let Some(dir) = configured
+            && !roots.iter().any(|r| r == dir) {
                 roots.push(dir.to_path_buf());
             }
-        }
 
         if let Some(home) = home_dir {
             for root in [

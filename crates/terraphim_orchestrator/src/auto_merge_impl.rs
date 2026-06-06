@@ -181,9 +181,9 @@ impl AgentOrchestrator {
                         | pr_poller::EvaluationOutcome::HumanReviewNeeded { .. }
                         | pr_poller::EvaluationOutcome::Remediate { .. }
                 );
-                if has_verdict {
-                    if let Some(rc) = pr_poller::latest_reviewer_comment(&comments) {
-                        if let Ok(v) = pr_review::parse_verdict(&rc.body, rc.id) {
+                if has_verdict
+                    && let Some(rc) = pr_poller::latest_reviewer_comment(&comments)
+                        && let Ok(v) = pr_review::parse_verdict(&rc.body, rc.id) {
                             let verdict_str = match &outcome {
                                 pr_poller::EvaluationOutcome::Merge { .. } => "GO",
                                 _ if v.p0_count > 0 => "NO-GO",
@@ -201,8 +201,6 @@ impl AgentOrchestrator {
                             };
                             let _ = sink.emit_event(project_id, event).await;
                         }
-                    }
-                }
             }
 
             match outcome {
@@ -328,8 +326,7 @@ impl AgentOrchestrator {
         if let Some(prev) = self
             .remediation_attempts
             .last_confidence(project_id, pr_number)
-        {
-            if confidence <= prev {
+            && confidence <= prev {
                 self.escalate_review(
                     project_id,
                     pr_number,
@@ -342,7 +339,6 @@ impl AgentOrchestrator {
                 .await;
                 return;
             }
-        }
 
         // 3. Attempt budget across head SHAs.
         let attempt = self.remediation_attempts.count(project_id, pr_number);
