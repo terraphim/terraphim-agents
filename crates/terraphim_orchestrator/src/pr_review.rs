@@ -88,6 +88,24 @@ impl Default for AutoMergeCriteria {
     }
 }
 
+/// Map the operator-facing [`crate::config::AutoMergeConfig`] block into the
+/// pure-policy [`AutoMergeCriteria`] (Gitea terraphim-ai#2285).
+///
+/// Only the operator-tunable fields (`min_confidence`,
+/// `max_remediation_attempts`) are mapped; the structural thresholds
+/// (`max_p0`/`max_p1`/`max_diff_loc`/`require_*`) keep their defaults. This
+/// keeps `pr_review` a pure-policy module with no `Deserialize` derive on the
+/// criteria itself.
+impl From<&crate::config::AutoMergeConfig> for AutoMergeCriteria {
+    fn from(cfg: &crate::config::AutoMergeConfig) -> Self {
+        Self {
+            min_confidence: cfg.min_confidence,
+            max_remediation_attempts: cfg.max_remediation_attempts,
+            ..Self::default()
+        }
+    }
+}
+
 /// Minimum PR metadata required by [`evaluate`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrMetadata {

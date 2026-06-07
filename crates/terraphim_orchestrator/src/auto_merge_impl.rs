@@ -58,7 +58,16 @@ impl AgentOrchestrator {
             return Ok(());
         }
 
-        let criteria = pr_review::AutoMergeCriteria::default();
+        // Build the auto-merge criteria from the operator config block
+        // (Gitea terraphim-ai#2285). When omitted, defaults apply (parity with
+        // `post_merge_gate`); `max_remediation_attempts = 0` is the kill-switch.
+        let auto_merge_cfg = self.config.auto_merge.clone().unwrap_or_default();
+        let criteria = pr_review::AutoMergeCriteria::from(&auto_merge_cfg);
+
+        // Reset the fleet-wide per-tick remediation dispatch counter ONCE per
+        // poll, before the per-project loop, so the cap is fleet-wide (Gitea
+        // terraphim-ai#2285, research §8 A2 / OQ1).
+        self.remediation_dispatched_this_tick = 0;
 
         for (project_id, gitea_cfg) in targets {
             let tracker_cfg = terraphim_tracker::GiteaConfig {
@@ -306,6 +315,45 @@ impl AgentOrchestrator {
         confidence: u8,
         criteria: &pr_review::AutoMergeCriteria,
     ) {
+        // GATE 0 (Gitea terraphim-ai#2285): fleet-wide per-tick dispatch cap.
+        // Checked FIRST (cheapest gate, bounds the worst tick). The counter is
+        // reset once per `poll_pending_reviews` and bumped only on an ACTUAL
+        // dispatch below, so capped/scoped/escalated PRs do NOT consume the
+        // budget. The cap is read from the same `[auto_merge]` config block the
+        // criteria are built from (default 2).
+        let max_dispatches_per_tick = self
+            .config
+            .auto_merge
+            .as_ref()
+            .map(|c| c.max_dispatches_per_tick)
+            .unwrap_or_else(|| config::AutoMergeConfig::default().max_dispatches_per_tick);
+        if self.remediation_dispatched_this_tick >= max_dispatches_per_tick {
+            tracing::trace!(
+                project = %project_id,
+                pr = pr_number,
+                dispatched = self.remediation_dispatched_this_tick,
+                max = max_dispatches_per_tick,
+                "per-tick remediation dispatch cap reached; deferring to next tick"
+            );
+            return;
+        }
+
+        // GATE 1 (Gitea terraphim-ai#2285): cross-project scoping. Only
+        // dispatch remediation for a `(project)` that actually has a
+        // `pr-remediation` agent resolvable via the SAME resolver the mention
+        // poller uses. This is the check that contained the #2264 blast radius
+        // (non-agent projects produced no resolvable spawn). No I/O, O(agents).
+        if crate::mention::resolve_mention(None, project_id, "pr-remediation", &self.config.agents)
+            .is_none()
+        {
+            tracing::debug!(
+                project = %project_id,
+                pr = pr_number,
+                "no pr-remediation agent resolves for this project; skipping remediation"
+            );
+            return;
+        }
+
         // 1. Idempotency: one dispatch per head SHA. The fix-agent is either
         // still working on this SHA or has not pushed yet.
         if self
@@ -363,6 +411,13 @@ impl AgentOrchestrator {
             .record_if_new(project_id, pr_number, head_sha);
         self.remediation_attempts
             .record(project_id, pr_number, confidence);
+        // Bump the fleet-wide per-tick cap counter on COMMIT-to-dispatch
+        // (Gitea terraphim-ai#2285), so only real dispatches consume the budget.
+        self.remediation_dispatched_this_tick += 1;
+        // Persist the updated dispatch + attempt state for this project so a
+        // restart does NOT re-dispatch this `(pr, head_sha)` (Gitea
+        // terraphim-ai#2285). Save-then-act matches the MentionCursor ordering.
+        self.save_remediation_state(project_id).await;
 
         // 5. Post the @adf:pr-remediation trigger comment carrying the verbatim
         // reviewer findings. The mention poller picks it up on the next tick.

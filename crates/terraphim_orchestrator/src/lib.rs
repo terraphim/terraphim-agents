@@ -359,6 +359,12 @@ pub struct AgentOrchestrator {
     /// repeated ticks on an exhausted/not-improving PR do not spam the PR
     /// (Gitea terraphim-ai#2264).
     remediation_escalated: pr_poller::AutoMergeFailureDedupe,
+    /// Fleet-wide count of `@adf:pr-remediation` dispatches in the CURRENT
+    /// `poll_pending_reviews` tick (Gitea terraphim-ai#2285). Reset to 0 at the
+    /// top of each poll and bounds the cold-start stampede to
+    /// `auto_merge.max_dispatches_per_tick` dispatches per tick. NOT persisted
+    /// (a plain per-tick counter); mirrors `MentionCursor.dispatches_this_tick`.
+    remediation_dispatched_this_tick: u32,
     /// Shared learning store. `None` when `learning.enabled = false` or
     /// when initialisation failed (graceful degradation).
     learning_store: Option<learning::SharedLearningStore>,
@@ -1011,6 +1017,7 @@ impl AgentOrchestrator {
             remediation_escalated: pr_poller::AutoMergeFailureDedupe::new(
                 std::time::Duration::from_secs(86400),
             ),
+            remediation_dispatched_this_tick: 0,
             learning_store: None,
             learning_config,
             injected_learning_ids: HashMap::new(),
@@ -1227,6 +1234,51 @@ impl AgentOrchestrator {
             pr_poller::PrPollRateLimiter::new(pr_poller::PR_POLL_MIN_INTERVAL);
     }
 
+    /// Reset the fleet-wide per-tick remediation dispatch counter (Gitea
+    /// terraphim-ai#2285). Production resets this at the top of
+    /// `poll_pending_reviews`; tests that drive `poll_pending_reviews_for_project`
+    /// directly call this between simulated ticks to mirror that reset.
+    #[doc(hidden)]
+    pub fn reset_remediation_tick_counter_for_test(&mut self) {
+        self.remediation_dispatched_this_tick = 0;
+    }
+
+    /// Load persisted [`pr_poller::RemediationState`] for every project id
+    /// (plus the legacy id in single-project mode) and restore it into the
+    /// in-memory `remediation_dispatched` / `remediation_attempts` structures
+    /// (Gitea terraphim-ai#2285). Idempotent: restore merges into the live
+    /// state, so a second call is a no-op.
+    async fn load_remediation_state(&mut self) {
+        let mut ids: Vec<String> = self.config.projects.iter().map(|p| p.id.clone()).collect();
+        if ids.is_empty() {
+            ids.push(dispatcher::LEGACY_PROJECT_ID.to_string());
+        }
+        for pid in ids {
+            let st = pr_poller::RemediationState::load(&pid).await;
+            self.remediation_dispatched.restore_for(&pid, st.dispatched);
+            self.remediation_attempts.restore_for(&pid, st.attempts);
+        }
+    }
+
+    /// Test hook: drive [`Self::load_remediation_state`] without running the
+    /// full `run` loop (Gitea terraphim-ai#2285 restart test).
+    #[doc(hidden)]
+    pub async fn load_remediation_state_for_test(&mut self) {
+        self.load_remediation_state().await;
+    }
+
+    /// Persist the current remediation state for ONE project (Gitea
+    /// terraphim-ai#2285). Called on every dispatch so a restart sees the
+    /// already-attempted revisions. Cheap: one small JSON blob per project.
+    async fn save_remediation_state(&self, project_id: &str) {
+        let mut state = pr_poller::RemediationState {
+            dispatched: self.remediation_dispatched.snapshot_for(project_id),
+            attempts: self.remediation_attempts.snapshot_for(project_id),
+        };
+        state.cap();
+        state.save(project_id).await;
+    }
+
     /// Run the orchestrator (blocks until shutdown signal).
     ///
     /// 1. Spawns all Safety-layer agents immediately
@@ -1289,6 +1341,11 @@ impl AgentOrchestrator {
         // key into per-project keys. No-op after the first successful
         // startup.
         mention::migrate_legacy_mention_cursor(&self.config.projects).await;
+
+        // Load persisted remediation dispatch + attempt state so a restart is
+        // a no-op for already-attempted `(project, pr, head_sha)` revisions
+        // (Gitea terraphim-ai#2285). Closes the cold-start replay hole.
+        self.load_remediation_state().await;
 
         // Spawn Safety-layer agents immediately
         let immediate = self.scheduler.immediate_agents();

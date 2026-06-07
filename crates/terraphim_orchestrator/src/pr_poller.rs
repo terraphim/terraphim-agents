@@ -29,6 +29,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 
 use crate::pr_review::{
     self, AutoMergeCriteria, AutoMergeDecision, PrMetadata, ReviewVerdict, VerdictParseError,
@@ -587,6 +588,24 @@ impl AutoMergeDedupeSet {
             .get(project)
             .is_some_and(|s| s.contains(&(pr_number, head_sha.to_string())))
     }
+
+    /// Snapshot the `(pr, head_sha)` set for ONE project (Gitea
+    /// terraphim-ai#2285 persistence). Empty when the project is unknown.
+    pub fn snapshot_for(&self, project: &str) -> HashSet<(u64, String)> {
+        self.by_project.get(project).cloned().unwrap_or_default()
+    }
+
+    /// Merge a loaded `(pr, head_sha)` set into the in-memory state for ONE
+    /// project (restore-on-startup). Existing entries are preserved.
+    pub fn restore_for(&mut self, project: &str, set: HashSet<(u64, String)>) {
+        if set.is_empty() {
+            return;
+        }
+        self.by_project
+            .entry(project.to_string())
+            .or_default()
+            .extend(set);
+    }
 }
 
 /// Per-(project, PR) remediation accounting (Gitea terraphim-ai#2264).
@@ -602,10 +621,19 @@ pub struct RemediationAttempts {
     by_project: HashMap<String, HashMap<u64, AttemptState>>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct AttemptState {
     count: u32,
     last_confidence: u8,
+}
+
+/// Persisted per-PR remediation attempt state (Gitea terraphim-ai#2285).
+/// Public mirror of the private [`AttemptState`] so it can be serialised in
+/// [`RemediationState`] without exposing the internal field layout.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct PersistedAttempt {
+    pub count: u32,
+    pub last_confidence: u8,
 }
 
 impl RemediationAttempts {
@@ -643,6 +671,175 @@ impl RemediationAttempts {
             });
         entry.count += 1;
         entry.last_confidence = confidence;
+    }
+
+    /// Snapshot the per-PR attempt map for ONE project (Gitea
+    /// terraphim-ai#2285 persistence). Empty when the project is unknown.
+    pub fn snapshot_for(&self, project: &str) -> HashMap<u64, PersistedAttempt> {
+        self.by_project
+            .get(project)
+            .map(|m| {
+                m.iter()
+                    .map(|(pr, s)| {
+                        (
+                            *pr,
+                            PersistedAttempt {
+                                count: s.count,
+                                last_confidence: s.last_confidence,
+                            },
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Merge a loaded per-PR attempt map into the in-memory state for ONE
+    /// project (restore-on-startup). Loaded entries overwrite any existing
+    /// entry for the same PR so the attempt count is not reset to zero.
+    pub fn restore_for(&mut self, project: &str, map: HashMap<u64, PersistedAttempt>) {
+        if map.is_empty() {
+            return;
+        }
+        let entry = self.by_project.entry(project.to_string()).or_default();
+        for (pr, persisted) in map {
+            entry.insert(
+                pr,
+                AttemptState {
+                    count: persisted.count,
+                    last_confidence: persisted.last_confidence,
+                },
+            );
+        }
+    }
+}
+
+/// Persisted remediation dispatch + attempt state for ONE project (Gitea
+/// terraphim-ai#2285). Mirrors the [`crate::mention::MentionCursor`] SQLite
+/// blueprint: one JSON blob per project under `adf/remediation_state/<id>`,
+/// delete/start-fresh on deserialise failure, bounded set growth. Survives a
+/// restart so already-attempted `(pr, head_sha)` revisions are NOT
+/// re-dispatched (the cold-start replay hole).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RemediationState {
+    /// `(pr_number, head_sha)` pairs already dispatched (idempotency across
+    /// restarts). Bounded; capped like `MentionCursor::processed_comment_ids`.
+    #[serde(default)]
+    pub dispatched: HashSet<(u64, String)>,
+    /// Per-PR attempt count + last below-threshold confidence, keyed WITHOUT
+    /// the SHA so attempts accumulate across fix revisions.
+    #[serde(default)]
+    pub attempts: HashMap<u64, PersistedAttempt>,
+}
+
+impl RemediationState {
+    /// Maximum number of `(pr, head_sha)` entries retained in `dispatched`
+    /// before the set is halved (mirror of the MentionCursor 10_000 cap).
+    const DISPATCHED_CAP: usize = 10_000;
+
+    /// Get the SQLite operator for persistent storage (None if unavailable).
+    async fn sqlite_op() -> Option<opendal::Operator> {
+        let storage = terraphim_persistence::DeviceStorage::instance()
+            .await
+            .ok()?;
+        let (op, _) = storage.ops.get("sqlite")?;
+        Some(op.clone())
+    }
+
+    /// Persistence key for a project's remediation state.
+    fn state_key(project_id: &str) -> String {
+        format!("adf/remediation_state/{project_id}")
+    }
+
+    /// Load the persisted state for `project_id`, or a default empty state.
+    /// On deserialise failure the corrupt blob is deleted and an empty state
+    /// returned (never panics; exact MentionCursor precedent).
+    pub async fn load(project_id: &str) -> Self {
+        let key = Self::state_key(project_id);
+        if let Some(op) = Self::sqlite_op().await {
+            match op.read(&key).await {
+                Ok(bs) => match serde_json::from_slice::<Self>(&bs.to_vec()) {
+                    Ok(state) => {
+                        tracing::info!(
+                            project = project_id,
+                            dispatched = state.dispatched.len(),
+                            attempts = state.attempts.len(),
+                            "loaded RemediationState from persistence"
+                        );
+                        return state;
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            project = project_id,
+                            ?e,
+                            "failed to deserialise RemediationState; deleting and starting fresh"
+                        );
+                        let _ = op.delete(&key).await;
+                    }
+                },
+                Err(_) => {
+                    tracing::info!(
+                        project = project_id,
+                        "no persisted RemediationState found, starting fresh"
+                    );
+                }
+            }
+        } else {
+            tracing::warn!(
+                project = project_id,
+                "DeviceStorage sqlite not available; remediation state not persisted"
+            );
+        }
+        Self::default()
+    }
+
+    /// Save the state under the project key. Logged-but-non-fatal on error.
+    pub async fn save(&self, project_id: &str) {
+        let key = Self::state_key(project_id);
+        if let Some(op) = Self::sqlite_op().await {
+            match serde_json::to_string(self) {
+                Ok(json) => {
+                    if let Err(e) = op.write(&key, json).await {
+                        tracing::warn!(project = project_id, ?e, "failed to save RemediationState");
+                    } else {
+                        tracing::debug!(
+                            project = project_id,
+                            dispatched = self.dispatched.len(),
+                            attempts = self.attempts.len(),
+                            "saved RemediationState"
+                        );
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        project = project_id,
+                        ?e,
+                        "failed to serialise RemediationState"
+                    );
+                }
+            }
+        } else {
+            tracing::warn!(
+                project = project_id,
+                "DeviceStorage sqlite not available; remediation state not persisted"
+            );
+        }
+    }
+
+    /// Bound `dispatched` growth by dropping half the entries when it exceeds
+    /// the cap (mirror of `MentionCursor::mark_processed`).
+    pub fn cap(&mut self) {
+        if self.dispatched.len() > Self::DISPATCHED_CAP {
+            let to_remove: Vec<(u64, String)> = self
+                .dispatched
+                .iter()
+                .take(Self::DISPATCHED_CAP / 2)
+                .cloned()
+                .collect();
+            for k in to_remove {
+                self.dispatched.remove(&k);
+            }
+        }
     }
 }
 

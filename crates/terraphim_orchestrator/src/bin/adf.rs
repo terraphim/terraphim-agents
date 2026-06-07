@@ -305,6 +305,7 @@ fn run_agent(sub_args: Vec<String>) -> ExitCode {
                 fleet_escalation_owner: None,
                 fleet_escalation_repo: None,
                 post_merge_gate: None,
+                auto_merge: None,
                 learning: terraphim_orchestrator::config::LearningConfig::default(),
                 evolution: terraphim_orchestrator::config::EvolutionConfig::default(),
                 pr_dispatch: adf_config.pr_dispatch,
@@ -411,6 +412,7 @@ fn run_agent(sub_args: Vec<String>) -> ExitCode {
                 fleet_escalation_owner: None,
                 fleet_escalation_repo: None,
                 post_merge_gate: None,
+                auto_merge: None,
                 learning: terraphim_orchestrator::config::LearningConfig::default(),
                 evolution: terraphim_orchestrator::config::EvolutionConfig::default(),
                 pr_dispatch: adf_config.pr_dispatch,
@@ -532,6 +534,7 @@ fn run_local_check(cwd: PathBuf) -> ExitCode {
         fleet_escalation_owner: None,
         fleet_escalation_repo: None,
         post_merge_gate: None,
+        auto_merge: None,
         learning: terraphim_orchestrator::config::LearningConfig::default(),
         evolution: terraphim_orchestrator::config::EvolutionConfig::default(),
         pr_dispatch: adf_config.pr_dispatch,
@@ -649,6 +652,7 @@ async fn run_local_agent(agent_name: &str, cwd: PathBuf) -> ExitCode {
         fleet_escalation_owner: None,
         fleet_escalation_repo: None,
         post_merge_gate: None,
+        auto_merge: None,
         learning: terraphim_orchestrator::config::LearningConfig::default(),
         evolution: terraphim_orchestrator::config::EvolutionConfig::default(),
         pr_dispatch: adf_config.pr_dispatch,
@@ -917,6 +921,45 @@ fn print_routing_table(config: &OrchestratorConfig) {
             w_layer = w_layer,
         );
     }
+
+    // Surface the auto-merge / remediation knobs so an operator can confirm
+    // the kill-switch and per-tick cap are read from config (Gitea
+    // terraphim-ai#2285).
+    println!();
+    print!("{}", format_auto_merge_knobs(config));
+}
+
+/// Format the effective auto-merge / remediation knobs for `adf --check`
+/// (Gitea terraphim-ai#2285). Extracted as a pure helper so it is unit-
+/// testable without capturing stdout. Falls back to `AutoMergeConfig::default()`
+/// when the `[auto_merge]` block is omitted.
+fn format_auto_merge_knobs(config: &OrchestratorConfig) -> String {
+    let am = config.auto_merge.clone().unwrap_or_default();
+    let source = if config.auto_merge.is_some() {
+        "config"
+    } else {
+        "default"
+    };
+    let mut out = String::new();
+    out.push_str(&format!("AUTO-MERGE / REMEDIATION ({source}):\n"));
+    out.push_str(&format!(
+        "  max_remediation_attempts  {}{}\n",
+        am.max_remediation_attempts,
+        if am.max_remediation_attempts == 0 {
+            "  (kill-switch: remediation disabled)"
+        } else {
+            ""
+        }
+    ));
+    out.push_str(&format!(
+        "  max_dispatches_per_tick   {}\n",
+        am.max_dispatches_per_tick
+    ));
+    out.push_str(&format!(
+        "  min_confidence            {}\n",
+        am.min_confidence
+    ));
+    out
 }
 
 #[tokio::main]
@@ -1048,5 +1091,52 @@ async fn main() -> ExitCode {
 
             ExitCode::SUCCESS
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config_from(toml: &str) -> OrchestratorConfig {
+        OrchestratorConfig::from_toml(toml).expect("valid toml")
+    }
+
+    const BASE_TOML: &str = r#"
+working_dir = "/tmp/t"
+
+[nightwatch]
+
+[compound_review]
+schedule = "0 2 * * *"
+repo_path = "/tmp/repo"
+"#;
+
+    #[test]
+    fn auto_merge_knobs_show_defaults_when_block_omitted() {
+        // Gitea terraphim-ai#2285: adf --check surfaces the three knobs even
+        // when the [auto_merge] block is omitted (effective defaults).
+        let config = config_from(BASE_TOML);
+        let rendered = format_auto_merge_knobs(&config);
+        assert!(rendered.contains("max_remediation_attempts  3"));
+        assert!(rendered.contains("max_dispatches_per_tick   2"));
+        assert!(rendered.contains("min_confidence            5"));
+        assert!(rendered.contains("(default)"));
+    }
+
+    #[test]
+    fn auto_merge_knobs_show_configured_values_and_kill_switch() {
+        // Gitea terraphim-ai#2285: configured values (including the
+        // max_remediation_attempts = 0 kill-switch) are surfaced.
+        let toml = format!(
+            "{BASE_TOML}\n[auto_merge]\nmax_remediation_attempts = 0\nmax_dispatches_per_tick = 4\nmin_confidence = 3\n"
+        );
+        let config = config_from(&toml);
+        let rendered = format_auto_merge_knobs(&config);
+        assert!(rendered.contains("max_remediation_attempts  0"));
+        assert!(rendered.contains("kill-switch"));
+        assert!(rendered.contains("max_dispatches_per_tick   4"));
+        assert!(rendered.contains("min_confidence            3"));
+        assert!(rendered.contains("(config)"));
     }
 }

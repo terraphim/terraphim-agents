@@ -110,6 +110,7 @@ fn isolated_config(
         fleet_escalation_owner: None,
         fleet_escalation_repo: None,
         post_merge_gate: None,
+        auto_merge: None,
         learning: LearningConfig::default(),
         pr_dispatch: None,
         pr_dispatch_per_project: Default::default(),

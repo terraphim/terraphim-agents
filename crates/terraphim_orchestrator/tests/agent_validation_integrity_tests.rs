@@ -45,6 +45,7 @@ fn fixture_config(agents: Vec<AgentDefinition>) -> OrchestratorConfig {
         fleet_escalation_owner: None,
         fleet_escalation_repo: None,
         post_merge_gate: None,
+        auto_merge: None,
         learning: Default::default(),
         evolution: Default::default(),
         pr_dispatch: None,

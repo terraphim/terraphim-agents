@@ -30,7 +30,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
@@ -38,6 +38,7 @@ use axum::{Json, Router};
 use serde_json::{Value, json};
 
 use terraphim_orchestrator::config::GiteaOutputConfig;
+use terraphim_orchestrator::config::{AgentDefinition, AgentLayer, AutoMergeConfig};
 use terraphim_orchestrator::pr_poller::{
     GiteaPrTracker, PrComment, is_pr_reviewer_comment, latest_reviewer_comment,
 };
@@ -132,6 +133,19 @@ impl ServerState {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Fleet-wide count of comments across ALL PRs whose body contains
+    /// `needle` (used by the per-tick cap test, Gitea terraphim-ai#2285).
+    fn total_comments_containing(&self, needle: &str) -> usize {
+        self.inner
+            .lock()
+            .unwrap()
+            .comments
+            .values()
+            .flat_map(|v| v.iter())
+            .filter(|c| c.body.contains(needle))
+            .count()
     }
 
     fn all_comments(&self, number: u64) -> Vec<PrComment> {
@@ -327,7 +341,106 @@ fn verdict_body(conf: u8, p1: usize, head: &str) -> String {
     s
 }
 
+/// A minimal enabled `pr-remediation` AgentDefinition so the Gitea
+/// terraphim-ai#2285 scoping gate (`resolve_mention`) resolves. In the
+/// legacy-mode `config_for` the `project` field is ignored by the resolver
+/// (it matches on name only); in multi-project tests it is set explicitly.
+fn pr_remediation_agent() -> AgentDefinition {
+    AgentDefinition {
+        extra_projects: Vec::new(),
+        name: "pr-remediation".to_string(),
+        layer: AgentLayer::Core,
+        cli_tool: "echo".to_string(),
+        task: "fix the findings".to_string(),
+        schedule: None,
+        model: None,
+        default_tier: None,
+        capabilities: vec![],
+        max_memory_bytes: None,
+        budget_monthly_cents: None,
+        provider: None,
+        persona: None,
+        terraphim_role: None,
+        skill_chain: vec![],
+        sfia_skills: vec![],
+        fallback_provider: None,
+        fallback_model: None,
+        grace_period_secs: None,
+        max_cpu_seconds: None,
+        pre_check: None,
+        gitea_issue: None,
+        event_only: false,
+        evolution_enabled: false,
+        rlm_enabled: None,
+        bypass_kg_routing: false,
+        enabled: true,
+        project: None,
+    }
+}
+
 fn config_for(base_url: &str) -> OrchestratorConfig {
+    // The default fixture ships an enabled pr-remediation agent so the #2285
+    // scoping gate resolves and the existing single-PR behaviour is unchanged.
+    config_for_with_agents(base_url, vec![pr_remediation_agent()])
+}
+
+/// `config_for` plus an explicit `[auto_merge]` block (Gitea
+/// terraphim-ai#2285), carrying the per-tick cap, attempt budget and
+/// min-confidence knobs.
+fn config_for_with_auto_merge(base_url: &str, auto_merge: AutoMergeConfig) -> OrchestratorConfig {
+    let mut cfg = config_for(base_url);
+    cfg.auto_merge = Some(auto_merge);
+    cfg
+}
+
+/// Point the process-wide `DeviceStorage` at an isolated, sqlite-backed
+/// settings file in a per-run temp dir (Gitea terraphim-ai#2285). Run exactly
+/// once for the whole test binary BEFORE any `DeviceStorage::instance()` call
+/// (every remediation dispatch persists state, so all configs trigger this).
+/// This gives the persistence helpers a real `sqlite` op (memory-only exposes
+/// none) WITHOUT touching the developer's real `~/.terraphim` database. No
+/// mocks: a real OpenDAL SQLite backend over a real temp file.
+fn init_isolated_sqlite_storage() {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        let dir = tempfile::Builder::new()
+            .prefix("adf-remediation-test-")
+            .tempdir()
+            .unwrap()
+            // Leak the temp dir for the lifetime of the process so the sqlite
+            // file outlives every test (the binary cleans it up on exit).
+            .keep();
+        let sqlite_dir = dir.join("sqlite");
+        std::fs::create_dir_all(&sqlite_dir).unwrap();
+        let db = sqlite_dir.join("terraphim.db");
+        let settings = format!(
+            "server_hostname = \"127.0.0.1:8000\"\n\
+             api_endpoint = \"http://localhost:8000/api\"\n\
+             initialized = \"true\"\n\
+             default_data_path = \"{data}\"\n\n\
+             [profiles.sqlite]\n\
+             type = \"sqlite\"\n\
+             datadir = \"{sqlite}\"\n\
+             connection_string = \"{db}\"\n\
+             table = \"terraphim_kv\"\n",
+            data = dir.display(),
+            sqlite = sqlite_dir.display(),
+            db = db.display(),
+        );
+        // TERRAPHIM_SETTINGS_PATH must point at the DIRECTORY that holds
+        // settings.toml (the loader joins "settings.toml" itself).
+        let settings_path = dir.join("settings.toml");
+        std::fs::write(&settings_path, settings).unwrap();
+        // SAFETY: set before any DeviceStorage::instance() in this binary; the
+        // Once guarantees a single writer and no concurrent reader yet.
+        unsafe {
+            std::env::set_var("TERRAPHIM_SETTINGS_PATH", &dir);
+        }
+    });
+}
+
+fn config_for_with_agents(base_url: &str, agents: Vec<AgentDefinition>) -> OrchestratorConfig {
+    init_isolated_sqlite_storage();
     let working_dir = tempfile::tempdir().unwrap().keep();
     let worktree_root = working_dir.join(".worktrees");
     OrchestratorConfig {
@@ -348,7 +461,7 @@ fn config_for(base_url: &str) -> OrchestratorConfig {
             ..Default::default()
         },
         workflow: None,
-        agents: vec![],
+        agents,
         restart_cooldown_secs: 60,
         max_restart_count: 10,
         restart_budget_window_secs: 43_200,
@@ -381,6 +494,7 @@ fn config_for(base_url: &str) -> OrchestratorConfig {
         fleet_escalation_owner: None,
         fleet_escalation_repo: None,
         post_merge_gate: None,
+        auto_merge: None,
         learning: terraphim_orchestrator::LearningConfig::default(),
         evolution: terraphim_orchestrator::EvolutionConfig::default(),
         pr_dispatch: None,
@@ -424,12 +538,36 @@ async fn poll(orch: &mut AgentOrchestrator, tracker: &GiteaPrTracker) {
         .await;
 }
 
+/// One poll tick using a caller-supplied criteria (e.g. a config-driven one
+/// with `max_remediation_attempts = 0`). Mirrors how production builds the
+/// criteria from the `[auto_merge]` block (Gitea terraphim-ai#2285).
+async fn poll_with_criteria(
+    orch: &mut AgentOrchestrator,
+    tracker: &GiteaPrTracker,
+    criteria: &AutoMergeCriteria,
+) {
+    orch.poll_pending_reviews_for_project(PROJECT, tracker, criteria, &[])
+        .await;
+}
+
+/// One poll tick against an explicit project id (Gitea terraphim-ai#2285
+/// restart test, which uses a unique project key to isolate its persisted
+/// state from other tests sharing the same sqlite backend).
+async fn poll_project(orch: &mut AgentOrchestrator, project: &str, tracker: &GiteaPrTracker) {
+    orch.poll_pending_reviews_for_project(project, tracker, &AutoMergeCriteria::default(), &[])
+        .await;
+}
+
 /// One poll tick that first clears the 60s PR-poll rate-limiter so the SAME PR
 /// can be re-polled within a test without sleeping. The dedupe set and attempt
 /// counter (the units under test) persist across these ticks because the same
 /// orchestrator instance is reused.
 async fn next_tick(orch: &mut AgentOrchestrator, tracker: &GiteaPrTracker) {
     orch.reset_pr_poll_rate_limiter_for_test();
+    // Mirror the production per-tick reset (Gitea terraphim-ai#2285): the
+    // fleet-wide remediation cap counter is reset at the top of each
+    // poll_pending_reviews; the direct-inner-call test path resets it here.
+    orch.reset_remediation_tick_counter_for_test();
     poll(orch, tracker).await;
 }
 
@@ -822,4 +960,307 @@ async fn trigger_and_escalation_comments_are_not_reviewer_comments() {
         "latest_reviewer_comment must still return the genuine pr-reviewer verdict"
     );
     assert!(latest.body.contains("Confidence Score: 3/5"));
+}
+
+// -------------------------------------------------------------------------
+// Gitea terraphim-ai#2285: cross-project scoping gate (Step 3).
+// -------------------------------------------------------------------------
+
+/// A CONDITIONAL verdict in a project with NO `pr-remediation` agent must
+/// produce ZERO `@adf:pr-remediation` trigger comments. This is the scoping
+/// gate that contained the #2264 blast radius -- no agent, no dispatch, no
+/// noise.
+#[tokio::test]
+async fn no_agent_project_yields_zero_remediation() {
+    let st = ServerState::default();
+    let head = "5ca1ab1e000011";
+    st.add_pr(
+        21,
+        PrRow {
+            author: "claude-code".into(),
+            head_sha: head.into(),
+            base_ref: "main".into(),
+            diff_loc: 42,
+            title: "no-agent project".into(),
+        },
+    );
+    st.add_comment(
+        21,
+        PR_REVIEWER,
+        &verdict_body(3, 1, head),
+        "2026-01-02T00:00:00Z",
+    );
+    let base = start_server(st.clone()).await;
+
+    // Config with NO pr-remediation agent.
+    let mut orch = AgentOrchestrator::new(config_for_with_agents(&base, vec![])).unwrap();
+    let tracker = gitea_tracker(&base);
+    poll(&mut orch, &tracker).await;
+
+    let triggers = st.comments_containing(21, TRIGGER);
+    assert!(
+        triggers.is_empty(),
+        "no pr-remediation agent must yield zero trigger comments, got {}",
+        triggers.len()
+    );
+}
+
+/// Inverse of the scoping test: the SAME CONDITIONAL verdict WITH a
+/// `pr-remediation` agent present yields exactly ONE trigger comment (the
+/// gate is not over-tight).
+#[tokio::test]
+async fn agent_present_yields_one_remediation() {
+    let st = ServerState::default();
+    let head = "5ca1ab1e000022";
+    st.add_pr(
+        22,
+        PrRow {
+            author: "claude-code".into(),
+            head_sha: head.into(),
+            base_ref: "main".into(),
+            diff_loc: 42,
+            title: "agent present".into(),
+        },
+    );
+    st.add_comment(
+        22,
+        PR_REVIEWER,
+        &verdict_body(3, 1, head),
+        "2026-01-02T00:00:00Z",
+    );
+    let base = start_server(st.clone()).await;
+
+    // config_for ships an enabled pr-remediation agent by default.
+    let mut orch = AgentOrchestrator::new(config_for(&base)).unwrap();
+    let tracker = gitea_tracker(&base);
+    poll(&mut orch, &tracker).await;
+
+    let triggers = st.comments_containing(22, TRIGGER);
+    assert_eq!(
+        triggers.len(),
+        1,
+        "agent present must yield exactly one trigger comment"
+    );
+}
+
+// -------------------------------------------------------------------------
+// Gitea terraphim-ai#2285: fleet-wide per-tick dispatch cap (Step 4).
+// -------------------------------------------------------------------------
+
+/// A backlog of K=6 below-threshold PRs must NOT all dispatch in a single
+/// tick: at most `max_dispatches_per_tick` (here 2) trigger comments are
+/// posted fleet-wide per tick, with the remainder draining over subsequent
+/// ticks. This is the cold-start stampede guard.
+#[tokio::test]
+async fn backlog_is_capped_per_tick() {
+    let st = ServerState::default();
+    // Each PR has a distinct head SHA so per-SHA idempotency never blocks a
+    // first dispatch; the only limiter under test is the per-tick cap.
+    let prs: [(u64, &str); 6] = [
+        (30, "aaa30000"),
+        (31, "bbb31000"),
+        (32, "ccc32000"),
+        (33, "ddd33000"),
+        (34, "eee34000"),
+        (35, "fff35000"),
+    ];
+    for (n, sha) in prs {
+        st.add_pr(
+            n,
+            PrRow {
+                author: "claude-code".into(),
+                head_sha: sha.into(),
+                base_ref: "main".into(),
+                diff_loc: 42,
+                title: format!("pr {n}"),
+            },
+        );
+        st.add_comment(
+            n,
+            PR_REVIEWER,
+            &verdict_body(3, 1, sha),
+            "2026-01-02T00:00:00Z",
+        );
+    }
+    let base = start_server(st.clone()).await;
+    let tracker = gitea_tracker(&base);
+
+    let cfg = config_for_with_auto_merge(
+        &base,
+        AutoMergeConfig {
+            max_remediation_attempts: 3,
+            max_dispatches_per_tick: 2,
+            min_confidence: 5,
+        },
+    );
+    let mut orch = AgentOrchestrator::new(cfg).unwrap();
+
+    // Tick 1: exactly 2 of the 6 dispatch.
+    poll(&mut orch, &tracker).await;
+    assert_eq!(
+        st.total_comments_containing(TRIGGER),
+        2,
+        "tick 1 must dispatch exactly the per-tick cap (2), not the whole backlog"
+    );
+
+    // Tick 2: the next 2 drip through (4 total). The cap is per-tick, not a
+    // global ceiling.
+    next_tick(&mut orch, &tracker).await;
+    assert_eq!(
+        st.total_comments_containing(TRIGGER),
+        4,
+        "tick 2 must dispatch the next 2 (drip continues)"
+    );
+
+    // Tick 3: the last 2 drip through (6 total).
+    next_tick(&mut orch, &tracker).await;
+    assert_eq!(
+        st.total_comments_containing(TRIGGER),
+        6,
+        "tick 3 drains the remaining backlog"
+    );
+}
+
+/// The `max_remediation_attempts = 0` kill-switch disables the loop: a
+/// CONDITIONAL PR yields ZERO trigger comments and exactly one escalation
+/// comment, reproducing pre-#2264 escalate-only behaviour.
+#[tokio::test]
+async fn max_attempts_zero_disables_loop() {
+    let st = ServerState::default();
+    let head = "0d15ab1ed000";
+    st.add_pr(
+        36,
+        PrRow {
+            author: "claude-code".into(),
+            head_sha: head.into(),
+            base_ref: "main".into(),
+            diff_loc: 42,
+            title: "kill-switch".into(),
+        },
+    );
+    st.add_comment(
+        36,
+        PR_REVIEWER,
+        &verdict_body(3, 1, head),
+        "2026-01-02T00:00:00Z",
+    );
+    let base = start_server(st.clone()).await;
+    let tracker = gitea_tracker(&base);
+
+    // Kill-switch via config; the criteria passed to the inner poll reflects it
+    // (production builds the criteria from the same [auto_merge] block).
+    let cfg = config_for_with_auto_merge(
+        &base,
+        AutoMergeConfig {
+            max_remediation_attempts: 0,
+            max_dispatches_per_tick: 2,
+            min_confidence: 5,
+        },
+    );
+    let criteria = AutoMergeCriteria::from(cfg.auto_merge.as_ref().unwrap());
+    let mut orch = AgentOrchestrator::new(cfg).unwrap();
+
+    poll_with_criteria(&mut orch, &tracker, &criteria).await;
+
+    assert_eq!(
+        st.comments_containing(36, TRIGGER).len(),
+        0,
+        "max_remediation_attempts = 0 must dispatch zero triggers"
+    );
+    assert_eq!(
+        st.comments_containing(36, ESCALATION).len(),
+        1,
+        "the kill-switch escalates on the first tick (pre-#2264 behaviour)"
+    );
+}
+
+// -------------------------------------------------------------------------
+// Gitea terraphim-ai#2285: SQLite-persisted dispatch + attempt state (Step 5).
+// -------------------------------------------------------------------------
+
+/// Legacy project id used by the orchestrator in single-project mode
+/// (`dispatcher::LEGACY_PROJECT_ID`). The restart test drives the poller with
+/// this id so its persisted-state key (`adf/remediation_state/__global__`)
+/// does NOT collide with the other tests that poll project "alpha".
+const LEGACY_PROJECT: &str = "__global__";
+
+/// A restart must NOT re-dispatch an already-attempted `(project, pr, sha)`.
+/// Tick 1 on orchestrator A dispatches one trigger and persists the state to
+/// SQLite. A fresh orchestrator B (same persistence) loads that state at
+/// startup; re-polling the SAME head SHA dispatches NOTHING. Moving the head
+/// SHA forward + raising confidence then dispatches exactly ONE new trigger,
+/// proving the loaded attempt count was not reset to zero.
+#[tokio::test]
+async fn restart_does_not_redispatch_attempted_revision() {
+    let st = ServerState::default();
+    let head1 = "7e57a47000011a";
+    st.add_pr(
+        40,
+        PrRow {
+            author: "claude-code".into(),
+            head_sha: head1.into(),
+            base_ref: "main".into(),
+            diff_loc: 42,
+            title: "restart".into(),
+        },
+    );
+    st.add_comment(
+        40,
+        PR_REVIEWER,
+        &verdict_body(2, 1, head1),
+        "2026-01-02T00:00:00Z",
+    );
+    let base = start_server(st.clone()).await;
+    let tracker = gitea_tracker(&base);
+
+    // Orchestrator A: tick 1 dispatches one trigger and persists state.
+    let mut orch_a = AgentOrchestrator::new(config_for(&base)).unwrap();
+    poll_project(&mut orch_a, LEGACY_PROJECT, &tracker).await;
+    assert_eq!(
+        st.comments_containing(40, TRIGGER).len(),
+        1,
+        "tick 1 must dispatch exactly one trigger"
+    );
+    drop(orch_a);
+
+    // Orchestrator B: fresh process state, same persistence backend. Load the
+    // persisted remediation state at startup, then re-poll the SAME head SHA.
+    let mut orch_b = AgentOrchestrator::new(config_for(&base)).unwrap();
+    orch_b.load_remediation_state_for_test().await;
+    poll_project(&mut orch_b, LEGACY_PROJECT, &tracker).await;
+    assert_eq!(
+        st.comments_containing(40, TRIGGER).len(),
+        1,
+        "a restart must NOT re-dispatch the already-attempted (pr, sha) revision"
+    );
+    // The attempt count was loaded (1), not reset to 0.
+    assert_eq!(
+        orch_b.remediation_attempts().count(LEGACY_PROJECT, 40),
+        1,
+        "the loaded attempt count must survive the restart"
+    );
+
+    // Move the head SHA forward + raise confidence (still below min): exactly
+    // one NEW trigger dispatches (attempt 2, not a reset to attempt 1).
+    let head2 = "7e57a47000022b";
+    st.set_pr_head(40, head2);
+    st.add_comment(
+        40,
+        PR_REVIEWER,
+        &verdict_body(3, 1, head2),
+        "2026-02-02T00:00:00Z",
+    );
+    orch_b.reset_pr_poll_rate_limiter_for_test();
+    orch_b.reset_remediation_tick_counter_for_test();
+    poll_project(&mut orch_b, LEGACY_PROJECT, &tracker).await;
+    assert_eq!(
+        st.comments_containing(40, TRIGGER).len(),
+        2,
+        "a new head SHA with rising confidence dispatches exactly one new trigger"
+    );
+    assert_eq!(
+        orch_b.remediation_attempts().count(LEGACY_PROJECT, 40),
+        2,
+        "the attempt count accumulated across the restart (1 -> 2)"
+    );
 }

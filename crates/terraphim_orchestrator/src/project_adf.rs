@@ -612,6 +612,7 @@ context = "adf/build"
             fleet_escalation_owner: None,
             fleet_escalation_repo: None,
             post_merge_gate: None,
+            auto_merge: None,
             learning: crate::config::LearningConfig::default(),
             evolution: crate::config::EvolutionConfig::default(),
             pr_dispatch: adf.pr_dispatch,
