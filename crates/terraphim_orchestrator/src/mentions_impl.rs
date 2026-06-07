@@ -7,7 +7,7 @@
 use tracing::{info, warn};
 
 use crate::{
-    agent_key, config, dispatcher, mention, mention_chain, AgentOrchestrator, ScheduleEvent,
+    AgentOrchestrator, ScheduleEvent, agent_key, config, dispatcher, mention, mention_chain,
 };
 
 impl AgentOrchestrator {

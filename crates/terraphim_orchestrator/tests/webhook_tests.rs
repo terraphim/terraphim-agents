@@ -1,8 +1,8 @@
 use std::sync::Arc;
-use terraphim_orchestrator::webhook::{
-    handle_pull_request_event, handle_push_event, verify_signature, WebhookDispatch, WebhookState,
-};
 use terraphim_orchestrator::PersonaRegistry;
+use terraphim_orchestrator::webhook::{
+    WebhookDispatch, WebhookState, handle_pull_request_event, handle_push_event, verify_signature,
+};
 
 fn make_state(
     secret: Option<&str>,

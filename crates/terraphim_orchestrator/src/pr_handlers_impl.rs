@@ -11,8 +11,8 @@ use tracing::{debug, info, warn};
 
 use crate::config;
 use crate::{
-    agent_key, build_spawn_context_for_agent, control_plane, dispatcher, pr_dispatch,
-    AgentOrchestrator, ManagedAgent, OrchestratorError,
+    AgentOrchestrator, ManagedAgent, OrchestratorError, agent_key, build_spawn_context_for_agent,
+    control_plane, dispatcher, pr_dispatch,
 };
 
 impl AgentOrchestrator {
@@ -146,17 +146,17 @@ impl AgentOrchestrator {
         // candidate pool, but this check guarantees the spawn never runs
         // against a banned static `model` even if the config was mutated
         // at runtime or a future refactor drops the routing filter.
-        if let Some(static_model) = def.model.as_deref() {
-            if !config::is_allowed_provider(static_model) {
-                warn!(
-                    agent = %def.name,
-                    pr_number,
-                    project = %project,
-                    model = %static_model,
-                    "ReviewPr skipped: static model rejected by subscription allow-list"
-                );
-                return Ok(false);
-            }
+        if let Some(static_model) = def.model.as_deref()
+            && !config::is_allowed_provider(static_model)
+        {
+            warn!(
+                agent = %def.name,
+                pr_number,
+                project = %project,
+                model = %static_model,
+                "ReviewPr skipped: static model rejected by subscription allow-list"
+            );
+            return Ok(false);
         }
 
         // === BUDGET GATE ===
@@ -414,17 +414,17 @@ impl AgentOrchestrator {
         // build-runner is bash-only (no LLM), so def.model is normally None
         // and this gate is a no-op. The check is retained for defence in
         // depth so a future config that mis-sets `model` cannot bypass C1/C3.
-        if let Some(static_model) = def.model.as_deref() {
-            if !config::is_allowed_provider(static_model) {
-                warn!(
-                    agent = %def.name,
-                    pr_number,
-                    project = %project,
-                    model = %static_model,
-                    "ReviewPr skipped: build-runner static model rejected by subscription allow-list"
-                );
-                return Ok(false);
-            }
+        if let Some(static_model) = def.model.as_deref()
+            && !config::is_allowed_provider(static_model)
+        {
+            warn!(
+                agent = %def.name,
+                pr_number,
+                project = %project,
+                model = %static_model,
+                "ReviewPr skipped: build-runner static model rejected by subscription allow-list"
+            );
+            return Ok(false);
         }
 
         // === BUDGET GATE ===
@@ -753,16 +753,16 @@ impl AgentOrchestrator {
         // build-runner is bash-only (no LLM), so def.model is normally None
         // and this gate is a no-op. The check is retained for defence in
         // depth so a future config that mis-sets `model` cannot bypass C1/C3.
-        if let Some(static_model) = def.model.as_deref() {
-            if !config::is_allowed_provider(static_model) {
-                warn!(
-                    agent = %def.name,
-                    project = %project,
-                    model = %static_model,
-                    "Push skipped: static model rejected by subscription allow-list"
-                );
-                return Ok(());
-            }
+        if let Some(static_model) = def.model.as_deref()
+            && !config::is_allowed_provider(static_model)
+        {
+            warn!(
+                agent = %def.name,
+                project = %project,
+                model = %static_model,
+                "Push skipped: static model rejected by subscription allow-list"
+            );
+            return Ok(());
         }
 
         // === BUDGET GATE ===

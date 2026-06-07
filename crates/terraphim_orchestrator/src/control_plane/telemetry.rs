@@ -322,14 +322,13 @@ impl TelemetryStore {
         let now = Utc::now();
         let cutoff = now - chrono::Duration::seconds(inner.window_secs as i64);
 
-        if let Some(ref error) = event.error {
-            if is_subscription_limit_error(error) {
-                let expires =
-                    now + chrono::Duration::seconds(inner.subscription_limit_ttl_secs as i64);
-                inner
-                    .subscription_limits
-                    .insert(event.model.clone(), expires);
-            }
+        if let Some(ref error) = event.error
+            && is_subscription_limit_error(error)
+        {
+            let expires = now + chrono::Duration::seconds(inner.subscription_limit_ttl_secs as i64);
+            inner
+                .subscription_limits
+                .insert(event.model.clone(), expires);
         }
 
         let events = inner.events.entry(event.model.clone()).or_default();
@@ -447,14 +446,14 @@ impl TelemetryStore {
         let now = Utc::now();
         let cutoff = now - chrono::Duration::seconds(inner.window_secs as i64);
         for event in events {
-            if let Some(ref error) = event.error {
-                if is_subscription_limit_error(error) {
-                    let expires =
-                        now + chrono::Duration::seconds(inner.subscription_limit_ttl_secs as i64);
-                    inner
-                        .subscription_limits
-                        .insert(event.model.clone(), expires);
-                }
+            if let Some(ref error) = event.error
+                && is_subscription_limit_error(error)
+            {
+                let expires =
+                    now + chrono::Duration::seconds(inner.subscription_limit_ttl_secs as i64);
+                inner
+                    .subscription_limits
+                    .insert(event.model.clone(), expires);
             }
             let bucket = inner.events.entry(event.model.clone()).or_default();
             bucket.push(event);
@@ -492,12 +491,12 @@ impl TelemetryStore {
         let cutoff = now - chrono::Duration::seconds(window_secs as i64);
 
         for perf in &summary.model_performances {
-            if let Some(expires) = perf.subscription_limit_expires_at {
-                if now < expires {
-                    inner
-                        .subscription_limits
-                        .insert(perf.model.clone(), expires);
-                }
+            if let Some(expires) = perf.subscription_limit_expires_at
+                && now < expires
+            {
+                inner
+                    .subscription_limits
+                    .insert(perf.model.clone(), expires);
             }
 
             if let Some(event_time) = perf.last_event_at {

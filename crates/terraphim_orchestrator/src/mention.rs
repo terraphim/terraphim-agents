@@ -484,14 +484,14 @@ pub fn resolve_mention(
     };
 
     // Defence-in-depth: reject disabled agents even if they match by name.
-    if let Some(ref def) = result {
-        if !def.enabled {
-            tracing::info!(
-                agent = %def.name,
-                "mention resolved to disabled agent; returning None"
-            );
-            return None;
-        }
+    if let Some(ref def) = result
+        && !def.enabled
+    {
+        tracing::info!(
+            agent = %def.name,
+            "mention resolved to disabled agent; returning None"
+        );
+        return None;
     }
     result
 }

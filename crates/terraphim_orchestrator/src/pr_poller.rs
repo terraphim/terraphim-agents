@@ -235,6 +235,17 @@ pub enum EvaluationOutcome {
     /// At least one gate failed. The reason is a short human-readable string
     /// suitable for logging or posting back to the PR.
     HumanReviewNeeded { reason: String },
+    /// Below-threshold confidence with no P0 findings and an otherwise clean
+    /// gate (CONDITIONAL). Eligible for a bounded autonomous remediation loop
+    /// (Gitea terraphim-ai#2264). `verdict_excerpt` is the verbatim reviewer
+    /// Findings section so the fix-agent reads it as a read-only input
+    /// contract; `confidence` is the coordinator confidence that gated the PR.
+    Remediate {
+        head_sha: String,
+        reason: String,
+        verdict_excerpt: String,
+        confidence: u8,
+    },
     /// No pr-reviewer comment found yet — nothing to evaluate this tick.
     NoReviewerComment,
     /// A reviewer comment exists but did not parse as a structural verdict.
@@ -361,7 +372,7 @@ pub fn evaluate_pr_verdict(
         Err(e) => {
             return EvaluationOutcome::ParseError {
                 reason: describe_parse_error(e),
-            }
+            };
         }
     };
 
@@ -391,9 +402,77 @@ pub fn evaluate_pr_verdict(
             head_sha: pr.head_sha.clone(),
         },
         AutoMergeDecision::HumanReviewNeeded(reason) => {
-            EvaluationOutcome::HumanReviewNeeded { reason }
+            // CONDITIONAL classification (Gitea terraphim-ai#2264): a
+            // below-threshold confidence with NO P0 findings, where the
+            // confidence gate was the failing one, is remediable. The
+            // confidence check is FIRST in `pr_review::evaluate`, so when
+            // `confidence < min_confidence` the returned reason is the
+            // confidence reason and no earlier gate fired. We additionally
+            // re-assert `p0_count == 0` defensively. Every other failure
+            // (P0, P1-over-cap, unchecked criteria, diff-cap, non-agent
+            // author, status failure, stale review) stays HumanReviewNeeded.
+            let remediable = verdict.confidence < criteria.min_confidence && verdict.p0_count == 0;
+            if remediable {
+                EvaluationOutcome::Remediate {
+                    head_sha: pr.head_sha.clone(),
+                    reason,
+                    verdict_excerpt: findings_excerpt(&latest.body),
+                    confidence: verdict.confidence,
+                }
+            } else {
+                EvaluationOutcome::HumanReviewNeeded { reason }
+            }
         }
     }
+}
+
+/// Maximum size of a verdict excerpt carried on [`EvaluationOutcome::Remediate`]
+/// so the remediation trigger comment stays bounded.
+const VERDICT_EXCERPT_CAP: usize = 16 * 1024;
+
+/// Slice the verbatim `Inline Findings` section out of a reviewer comment
+/// body for delivery to the fix-agent (Gitea terraphim-ai#2264, research R4).
+///
+/// The P0/P1/P2 parser counts finding lines only and never extracts their
+/// text, so the fix-agent must receive the raw reviewer body. This helper
+/// returns everything from the `Inline Findings` (or `Findings`) heading to
+/// the end of the body, tolerating HTML `<h3>` and markdown `###` headings.
+/// When no heading is found it falls back to the whole body. The result is
+/// capped at [`VERDICT_EXCERPT_CAP`] bytes (on a char boundary) to keep the
+/// trigger comment bounded.
+fn findings_excerpt(body: &str) -> String {
+    const HEADINGS: &[&str] = &[
+        "<h3>Inline Findings</h3>",
+        "<h3>Findings</h3>",
+        "### Inline Findings",
+        "### Findings",
+    ];
+    let start = HEADINGS
+        .iter()
+        .filter_map(|h| body.find(h))
+        .min()
+        .unwrap_or(0);
+    // Stop the excerpt before the `Last reviewed commit:` footer. Carrying
+    // that footer verbatim into the trigger comment would make
+    // `is_pr_reviewer_comment` misclassify the orchestrator's trigger as a
+    // structural verdict (research R2). The findings text precedes the footer,
+    // so trimming it loses no finding content.
+    let mut slice = &body[start..];
+    if let Some(footer_at) = slice.find("Last reviewed commit:") {
+        // Trim back to just before the enclosing `<sub>` tag when present so
+        // no dangling markup is left.
+        let cut = slice[..footer_at].rfind("<sub>").unwrap_or(footer_at);
+        slice = slice[..cut].trim_end();
+    }
+    if slice.len() <= VERDICT_EXCERPT_CAP {
+        return slice.to_string();
+    }
+    // Truncate on a char boundary at or below the cap.
+    let mut end = VERDICT_EXCERPT_CAP;
+    while end > 0 && !slice.is_char_boundary(end) {
+        end -= 1;
+    }
+    slice[..end].to_string()
 }
 
 /// True when either SHA string is a case-insensitive prefix of the other and
@@ -468,10 +547,10 @@ impl PrPollRateLimiter {
     /// callers are serialised by `&mut self`.
     pub fn allow(&mut self, project: &str, pr_number: u64, now: Instant) -> bool {
         let key = (project.to_string(), pr_number);
-        if let Some(prev) = self.last_poll.get(&key) {
-            if now.duration_since(*prev) < self.min_interval {
-                return false;
-            }
+        if let Some(prev) = self.last_poll.get(&key)
+            && now.duration_since(*prev) < self.min_interval
+        {
+            return false;
         }
         self.last_poll.insert(key, now);
         true
@@ -507,6 +586,63 @@ impl AutoMergeDedupeSet {
         self.by_project
             .get(project)
             .is_some_and(|s| s.contains(&(pr_number, head_sha.to_string())))
+    }
+}
+
+/// Per-(project, PR) remediation accounting (Gitea terraphim-ai#2264).
+///
+/// Keyed WITHOUT the head SHA so attempts accumulate across fix revisions (a
+/// successful fix changes the head SHA). In-memory; resets on restart, which
+/// is acceptable because the confidence-not-improving guard is the primary
+/// thrash defence and this counter is a coarse backstop. The recorded
+/// `last_confidence` is the latest below-threshold coordinator confidence
+/// captured at dispatch time.
+#[derive(Debug, Default)]
+pub struct RemediationAttempts {
+    by_project: HashMap<String, HashMap<u64, AttemptState>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AttemptState {
+    count: u32,
+    last_confidence: u8,
+}
+
+impl RemediationAttempts {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Current attempt count for `(project, pr)`; 0 if never dispatched.
+    pub fn count(&self, project: &str, pr: u64) -> u32 {
+        self.by_project
+            .get(project)
+            .and_then(|m| m.get(&pr))
+            .map_or(0, |s| s.count)
+    }
+
+    /// Last recorded below-threshold confidence for `(project, pr)`, if any.
+    pub fn last_confidence(&self, project: &str, pr: u64) -> Option<u8> {
+        self.by_project
+            .get(project)
+            .and_then(|m| m.get(&pr))
+            .map(|s| s.last_confidence)
+    }
+
+    /// Bump the attempt count for `(project, pr)` and store the confidence
+    /// recorded at this dispatch.
+    pub fn record(&mut self, project: &str, pr: u64, confidence: u8) {
+        let entry = self
+            .by_project
+            .entry(project.to_string())
+            .or_default()
+            .entry(pr)
+            .or_insert(AttemptState {
+                count: 0,
+                last_confidence: confidence,
+            });
+        entry.count += 1;
+        entry.last_confidence = confidence;
     }
 }
 
@@ -810,5 +946,216 @@ mod tests {
         assert!(cache.is_recent("p", 1, "sha"));
         std::thread::sleep(Duration::from_millis(60));
         assert!(!cache.is_recent("p", 1, "sha"));
+    }
+
+    // ===================================================================
+    // #2264: CONDITIONAL classification + RemediationAttempts
+    // ===================================================================
+
+    /// A structural verdict body whose confidence is `conf`/5 with the given
+    /// number of P0/P1 findings and a footer SHA that prefix-matches
+    /// `2ef451d8...`. Acceptance criteria are all checked so only confidence
+    /// gates the outcome.
+    fn verdict_body(conf: u8, p0: usize, p1: usize) -> String {
+        let mut s = format!("<h3>Confidence Score: {conf}/5</h3>\n<h3>Inline Findings</h3>\n");
+        for i in 0..p0 {
+            s.push_str(&format!("**P0 finding {i} in src/x.rs, line 1**: detail\n"));
+        }
+        for i in 0..p1 {
+            s.push_str(&format!("**P1 finding {i} in src/x.rs, line 2**: detail\n"));
+        }
+        s.push_str("<sub>Last reviewed commit: 2ef451d8 | Reviews (1)</sub>");
+        s
+    }
+
+    #[test]
+    fn evaluate_verdict_conditional_below_threshold_no_p0_remediates() {
+        let p = pr(1, "claude-code", "2ef451d8aabbcc", 42);
+        let body = verdict_body(3, 0, 1);
+        let c = comment(1, PR_REVIEWER_LOGIN, &body, "2026-01-02T00:00:00Z");
+        let out = evaluate_pr_verdict(&p, &[c], &[], &AutoMergeCriteria::default(), &[]);
+        match out {
+            EvaluationOutcome::Remediate {
+                head_sha,
+                confidence,
+                verdict_excerpt,
+                ..
+            } => {
+                assert_eq!(head_sha, "2ef451d8aabbcc");
+                assert_eq!(confidence, 3);
+                assert!(
+                    verdict_excerpt.contains("Inline Findings"),
+                    "excerpt must carry the verbatim findings section: {verdict_excerpt}"
+                );
+                assert!(verdict_excerpt.contains("**P1 finding 0"));
+            }
+            other => panic!("expected Remediate, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn evaluate_verdict_p0_present_below_threshold_is_human_review() {
+        // P0 present must NEVER remediate, even below threshold.
+        let p = pr(2, "claude-code", "2ef451d8aabbcc", 42);
+        let body = verdict_body(2, 1, 0);
+        let c = comment(2, PR_REVIEWER_LOGIN, &body, "2026-01-02T00:00:00Z");
+        let out = evaluate_pr_verdict(&p, &[c], &[], &AutoMergeCriteria::default(), &[]);
+        assert!(
+            matches!(out, EvaluationOutcome::HumanReviewNeeded { .. }),
+            "P0-bearing verdict must escalate, not remediate: {out:?}"
+        );
+    }
+
+    #[test]
+    fn evaluate_verdict_at_threshold_still_merges_when_clean() {
+        // A 5/5 clean verdict (no findings, criteria met) at the default
+        // threshold still merges -- the CONDITIONAL branch never fires.
+        let p = pr(3, "claude-code", "2ef451d8aabbcc", 42);
+        let body = verdict_body(5, 0, 0);
+        let c = comment(3, PR_REVIEWER_LOGIN, &body, "2026-01-02T00:00:00Z");
+        let out = evaluate_pr_verdict(&p, &[c], &[], &AutoMergeCriteria::default(), &[]);
+        assert!(
+            matches!(out, EvaluationOutcome::Merge { .. }),
+            "got {out:?}"
+        );
+    }
+
+    #[test]
+    fn evaluate_verdict_diff_over_cap_below_threshold_is_human_review() {
+        // Diff over cap is a separate gate; but because confidence is checked
+        // FIRST and is below threshold here, the reason is the confidence
+        // reason and p0_count == 0, so this DOES remediate. To isolate the
+        // diff-cap regression we use a 5/5 verdict with an over-cap diff: the
+        // confidence gate passes, the diff gate fails -> HumanReviewNeeded
+        // (never Remediate, because confidence is not below threshold).
+        let p = pr(4, "claude-code", "2ef451d8aabbcc", 999);
+        let body = verdict_body(5, 0, 0);
+        let c = comment(4, PR_REVIEWER_LOGIN, &body, "2026-01-02T00:00:00Z");
+        let out = evaluate_pr_verdict(&p, &[c], &[], &AutoMergeCriteria::default(), &[]);
+        match out {
+            EvaluationOutcome::HumanReviewNeeded { reason } => {
+                assert!(reason.contains("diff size"), "got {reason}");
+            }
+            other => panic!("expected HumanReviewNeeded (diff cap), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn evaluate_verdict_non_agent_author_below_threshold_remediates_only_on_confidence() {
+        // A human-authored PR with a below-threshold confidence: confidence is
+        // checked FIRST, so the failing reason is confidence and p0 == 0 -->
+        // this remediates (the author gate is downstream of confidence). This
+        // pins that the CONDITIONAL rule keys on confidence + p0, matching the
+        // evaluate() gate ordering. The author gate still blocks any eventual
+        // merge after remediation because confidence must first clear.
+        let p = pr(5, "alice-human", "2ef451d8aabbcc", 42);
+        let body = verdict_body(3, 0, 1);
+        let c = comment(5, PR_REVIEWER_LOGIN, &body, "2026-01-02T00:00:00Z");
+        let out = evaluate_pr_verdict(&p, &[c], &[], &AutoMergeCriteria::default(), &[]);
+        assert!(
+            matches!(out, EvaluationOutcome::Remediate { .. }),
+            "got {out:?}"
+        );
+
+        // Same human author but a 5/5 clean verdict: confidence passes, the
+        // author gate fails -> HumanReviewNeeded (never Remediate).
+        let body_clean = verdict_body(5, 0, 0);
+        let c2 = comment(6, PR_REVIEWER_LOGIN, &body_clean, "2026-01-02T00:00:00Z");
+        let out2 = evaluate_pr_verdict(&p, &[c2], &[], &AutoMergeCriteria::default(), &[]);
+        match out2 {
+            EvaluationOutcome::HumanReviewNeeded { reason } => {
+                assert!(reason.contains("not a recognised agent"), "got {reason}");
+            }
+            other => panic!("expected HumanReviewNeeded (author), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn evaluate_verdict_failed_status_below_threshold_is_human_review() {
+        use crate::pr_gate::{CommitStatusState, CommitStatusSummary};
+        // Status gate is FIRST in evaluate_pr_verdict; a failed required
+        // status blocks before any structural classification, so even a
+        // would-be-CONDITIONAL verdict stays HumanReviewNeeded.
+        let p = pr(7, "claude-code", "2ef451d8aabbcc", 42);
+        let body = verdict_body(3, 0, 1);
+        let c = comment(7, PR_REVIEWER_LOGIN, &body, "2026-01-02T00:00:00Z");
+        let statuses = vec![CommitStatusSummary {
+            context: "adf/test".to_string(),
+            state: CommitStatusState::Failure,
+            created_at_unix: None,
+        }];
+        let required = vec!["adf/test".to_string()];
+        let out = evaluate_pr_verdict(
+            &p,
+            &[c],
+            &statuses,
+            &AutoMergeCriteria::default(),
+            &required,
+        );
+        match out {
+            EvaluationOutcome::HumanReviewNeeded { reason } => {
+                assert!(reason.contains("failed"), "got {reason}");
+            }
+            other => panic!("expected HumanReviewNeeded (status), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn evaluate_verdict_stale_sha_below_threshold_is_human_review() {
+        // The structural SHA-bind fires before the CONDITIONAL classification:
+        // a verdict reviewed against a different head is stale -> HumanReviewNeeded.
+        let p = pr(8, "claude-code", "deadbeef99aa11", 42);
+        let body = verdict_body(3, 0, 1); // footer SHA is 2ef451d8, head is deadbeef...
+        let c = comment(8, PR_REVIEWER_LOGIN, &body, "2026-01-02T00:00:00Z");
+        let out = evaluate_pr_verdict(&p, &[c], &[], &AutoMergeCriteria::default(), &[]);
+        match out {
+            EvaluationOutcome::HumanReviewNeeded { reason } => {
+                assert!(reason.contains("stale review"), "got {reason}");
+            }
+            other => panic!("expected HumanReviewNeeded (stale), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn findings_excerpt_slices_inline_findings_section() {
+        let body = "<h3>Summary</h3>\nblah\n<h3>Inline Findings</h3>\n**P1 thing**: detail\n<sub>Last reviewed commit: abc</sub>";
+        let ex = findings_excerpt(body);
+        assert!(ex.starts_with("<h3>Inline Findings</h3>"), "got: {ex}");
+        assert!(ex.contains("**P1 thing**"));
+        assert!(!ex.contains("<h3>Summary</h3>"));
+    }
+
+    #[test]
+    fn findings_excerpt_falls_back_to_whole_body_without_heading() {
+        let body = "no headings here, just text";
+        assert_eq!(findings_excerpt(body), body);
+    }
+
+    #[test]
+    fn findings_excerpt_caps_long_body_on_char_boundary() {
+        let body = "x".repeat(VERDICT_EXCERPT_CAP + 100);
+        let ex = findings_excerpt(&body);
+        assert_eq!(ex.len(), VERDICT_EXCERPT_CAP);
+    }
+
+    #[test]
+    fn remediation_attempts_count_starts_zero() {
+        let a = RemediationAttempts::new();
+        assert_eq!(a.count("p", 1), 0);
+        assert_eq!(a.last_confidence("p", 1), None);
+    }
+
+    #[test]
+    fn remediation_attempts_record_bumps_and_stores_confidence() {
+        let mut a = RemediationAttempts::new();
+        a.record("p", 1, 3);
+        assert_eq!(a.count("p", 1), 1);
+        assert_eq!(a.last_confidence("p", 1), Some(3));
+        a.record("p", 1, 4);
+        assert_eq!(a.count("p", 1), 2);
+        assert_eq!(a.last_confidence("p", 1), Some(4));
+        // Scoping by project and pr.
+        assert_eq!(a.count("p", 2), 0);
+        assert_eq!(a.count("q", 1), 0);
     }
 }

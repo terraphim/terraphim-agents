@@ -2,11 +2,9 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use terraphim_orchestrator::config::{check_file_permissions, OrchestratorConfig};
 use terraphim_orchestrator::AgentOrchestrator;
-use terraphim_orchestrator::{
-    parse_agent_args, run_synthetic, run_validate, run_validate_all, AgentSubcommand,
-};
+use terraphim_orchestrator::config::{OrchestratorConfig, check_file_permissions};
+use terraphim_orchestrator::{AgentSubcommand, parse_agent_args, run_validate, run_validate_all};
 use terraphim_spawner::{AgentSpawner, ResourceLimits, SpawnContext};
 use terraphim_types::capability::{Capability, CostLevel, Latency, Provider, ProviderType};
 use tracing_subscriber::EnvFilter;
@@ -213,7 +211,9 @@ fn print_help() {
     println!("AGENT SUB_COMMANDS:");
     println!("    adf agent validate [NAME] [--project ID] [--format json|human]");
     println!("    adf agent validate-all --config CONFIG [--format json|human]");
-    println!("    adf agent run NAME --synthetic-event <pr|push> [--pr N] [--project ID]");
+    println!(
+        "    adf agent run NAME --synthetic-event <pr|push> [--pr N] [--project ID] [--findings PATH]"
+    );
 }
 
 /// Run the agent subcommand (validate, validate-all, run).
@@ -338,6 +338,7 @@ fn run_agent(sub_args: Vec<String>) -> ExitCode {
             project: _,
             event,
             format,
+            findings,
         } => {
             let adf_config = match terraphim_orchestrator::ProjectAdfConfig::discover_and_load(
                 &std::env::current_dir().unwrap_or_default(),
@@ -425,12 +426,13 @@ fn run_agent(sub_args: Vec<String>) -> ExitCode {
                 return ExitCode::from(1);
             }
 
-            run_synthetic(
+            terraphim_orchestrator::run_synthetic_with_findings(
                 &config,
                 &agent_name,
                 Some(project_def.id.clone()),
                 event,
                 format,
+                findings,
             )
         }
     }
@@ -816,7 +818,7 @@ async fn run_local_agent(agent_name: &str, cwd: PathBuf) -> ExitCode {
         }
     });
 
-    let exit_code = match handle.wait().await {
+    match handle.wait().await {
         Ok(status) => {
             tracing::info!(agent = %agent_name, status = %status, "agent exited");
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -833,9 +835,7 @@ async fn run_local_agent(agent_name: &str, cwd: PathBuf) -> ExitCode {
             output_task.abort();
             ExitCode::from(1)
         }
-    };
-
-    exit_code
+    }
 }
 
 /// Print a sorted table of `(project_id, agent_name, model_or_fallback, layer)`.
@@ -954,11 +954,9 @@ async fn main() -> ExitCode {
             config,
             strict_permissions,
         } => {
-            if strict_permissions {
-                if let Err(e) = check_file_permissions(&config) {
-                    eprintln!("{e}");
-                    return ExitCode::from(1);
-                }
+            if strict_permissions && let Err(e) = check_file_permissions(&config) {
+                eprintln!("{e}");
+                return ExitCode::from(1);
             }
             run_check(config)
         }
@@ -966,11 +964,9 @@ async fn main() -> ExitCode {
             config,
             strict_permissions,
         } => {
-            if strict_permissions {
-                if let Err(e) = check_file_permissions(&config) {
-                    eprintln!("{e}");
-                    return ExitCode::from(1);
-                }
+            if strict_permissions && let Err(e) = check_file_permissions(&config) {
+                eprintln!("{e}");
+                return ExitCode::from(1);
             }
             tracing::info!(config = %config.display(), "loading orchestrator config");
 

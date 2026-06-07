@@ -747,10 +747,10 @@ impl SharedLearningStore {
                     "- [{}] {} (trust: {}, verified {}x)\n",
                     l.category, l.summary, l.trust_level, l.effective_count
                 ));
-                if let Some(ref details) = l.details {
-                    if let Some(first_line) = details.lines().next() {
-                        md.push_str(&format!("  > {first_line}\n"));
-                    }
+                if let Some(ref details) = l.details
+                    && let Some(first_line) = details.lines().next()
+                {
+                    md.push_str(&format!("  > {first_line}\n"));
                 }
             }
             md.push('\n');
@@ -947,10 +947,11 @@ impl terraphim_types::shared_learning::LearningStore for SharedLearningStore {
         let min = convert_trust(min_trust);
         let mut results = Vec::new();
         for id in &ids {
-            if let Ok(Some(l)) = block_on(self.persistence.get(id)) {
-                if l.trust_level >= min && l.archived_at.is_none() {
-                    results.push(to_shared_learning(&l));
-                }
+            if let Ok(Some(l)) = block_on(self.persistence.get(id))
+                && l.trust_level >= min
+                && l.archived_at.is_none()
+            {
+                results.push(to_shared_learning(&l));
             }
         }
         Ok(results)

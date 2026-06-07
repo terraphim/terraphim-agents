@@ -8,7 +8,7 @@
 use crate::control_plane::telemetry::{RouteSelectionStrategy, TelemetryStore};
 use crate::cost_tracker::BudgetVerdict;
 use crate::kg_router::KgRouter;
-use crate::provider_budget::{provider_key_for_model, ProviderBudgetTracker};
+use crate::provider_budget::{ProviderBudgetTracker, provider_key_for_model};
 use std::path::PathBuf;
 use std::sync::Arc;
 use terraphim_types::capability::{CostLevel, Latency, Provider, ProviderType};
@@ -487,11 +487,11 @@ impl RoutingDecisionEngine {
         let mut provider_budget_influenced = false;
         if !near_exhaustion_keys.is_empty() {
             for (i, cand) in all_candidates.iter().enumerate() {
-                if let Some(key) = provider_key_for_model(&cand.model) {
-                    if near_exhaustion_keys.iter().any(|k| k == key) {
-                        pressured_scores[i] *= 0.6;
-                        provider_budget_influenced = true;
-                    }
+                if let Some(key) = provider_key_for_model(&cand.model)
+                    && near_exhaustion_keys.iter().any(|k| k == key)
+                {
+                    pressured_scores[i] *= 0.6;
+                    provider_budget_influenced = true;
                 }
             }
         }
@@ -796,10 +796,12 @@ mod tests {
         let decision = engine.decide_route(&ctx, &BudgetVerdict::Uncapped).await;
 
         assert!(!decision.all_candidates.is_empty());
-        assert!(decision
-            .all_candidates
-            .iter()
-            .any(|c| c.source == RouteSource::StaticConfig));
+        assert!(
+            decision
+                .all_candidates
+                .iter()
+                .any(|c| c.source == RouteSource::StaticConfig)
+        );
     }
 
     #[tokio::test]

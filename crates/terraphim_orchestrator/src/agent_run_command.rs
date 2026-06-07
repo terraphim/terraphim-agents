@@ -5,8 +5,8 @@ use std::str::FromStr;
 
 use crate::config::{AgentDefinition, OrchestratorConfig};
 use crate::{
-    validate_agent_runtime, AgentRunRequest, AgentRuntimeValidationReport, ModeResult,
-    OrchestratorError, SyntheticEvent, TriggerMode,
+    AgentOrchestrator, AgentRunRequest, AgentRuntimeValidationReport, ModeResult,
+    OrchestratorError, SyntheticEvent, TriggerMode, validate_agent_runtime,
 };
 use cron::Schedule;
 use serde::Serialize;
@@ -187,6 +187,9 @@ pub enum AgentSubcommand {
         project: Option<String>,
         event: SyntheticEvent,
         format: OutputFormat,
+        /// Optional path to a file whose contents are injected into the agent
+        /// task as the verbatim reviewer findings (Gitea terraphim-ai#2264).
+        findings: Option<PathBuf>,
     },
 }
 
@@ -227,6 +230,7 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentSubcommand, String> {
     let mut skip_model_probe = false;
     let mut config: Option<PathBuf> = None;
     let mut event: Option<SyntheticEvent> = None;
+    let mut findings: Option<PathBuf> = None;
 
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -294,6 +298,11 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentSubcommand, String> {
                     files: vec![],
                 });
             }
+            "--findings" => {
+                findings = Some(PathBuf::from(
+                    iter.next().ok_or("--findings requires a path")?,
+                ));
+            }
             _ if arg.starts_with("-") => {
                 return Err(format!("unknown flag: {arg}"));
             }
@@ -324,6 +333,7 @@ pub fn parse_agent_args(args: &[String]) -> Result<AgentSubcommand, String> {
             project,
             event: event.ok_or("run requires --synthetic-event")?,
             format,
+            findings,
         }),
         _ => Err(format!("unknown subcommand: {subcommand}")),
     }
@@ -431,23 +441,154 @@ pub fn run_validate_all(
     }
 }
 
+/// Run a named agent against a synthetic event (Gitea terraphim-ai#2264).
+///
+/// Resolves the agent from `config`, injects the synthetic event env vars and
+/// (for the PullRequest event) the optional `--findings` body into the agent
+/// task, and spawns it through the orchestrator's existing local-spawn path
+/// (`spawn_agent_with_event`). Returns exit 0 on a clean spawn, non-zero on
+/// resolution or spawn failure.
+///
+/// The Push event is not supported for synthetic runs in this scope and returns
+/// a clear error.
 pub fn run_synthetic(
-    _config: &OrchestratorConfig,
+    config: &OrchestratorConfig,
     agent_name: &str,
     project: Option<String>,
-    _event: SyntheticEvent,
+    event: SyntheticEvent,
     format: OutputFormat,
 ) -> ExitCode {
-    eprintln!(
-        "synthetic run not yet implemented for agent: {}",
-        agent_name
-    );
-    let report = AgentRuntimeValidationReport {
+    run_synthetic_with_findings(config, agent_name, project, event, format, None)
+}
+
+/// As [`run_synthetic`] but with an explicit findings path injected into the
+/// PR-event agent task. Split out so the CLI dispatcher and tests can supply
+/// `--findings` without re-parsing.
+pub fn run_synthetic_with_findings(
+    config: &OrchestratorConfig,
+    agent_name: &str,
+    project: Option<String>,
+    event: SyntheticEvent,
+    format: OutputFormat,
+    findings: Option<PathBuf>,
+) -> ExitCode {
+    // Only the PullRequest event is supported for synthetic spawn in this scope.
+    if let SyntheticEvent::Push { .. } = event {
+        eprintln!("synthetic run not supported for the Push event in this scope");
+        let report =
+            synthetic_failure_report(agent_name, &project, "synthetic Push event not supported");
+        print_validation_report(&report, format);
+        return ExitCode::from(1);
+    }
+
+    // Resolve the agent definition. Match on name and, when a project is given,
+    // on the project binding so repo-local agents resolve correctly.
+    let def = config.agents.iter().find(|a| {
+        a.name == agent_name
+            && match &project {
+                Some(p) => a.project.as_deref() == Some(p.as_str()),
+                None => true,
+            }
+    });
+    let Some(def) = def else {
+        eprintln!(
+            "synthetic run: agent '{}' not found{}",
+            agent_name,
+            project
+                .as_ref()
+                .map(|p| format!(" in project '{p}'"))
+                .unwrap_or_default()
+        );
+        let report = synthetic_failure_report(agent_name, &project, "agent not found");
+        print_validation_report(&report, format);
+        return ExitCode::from(1);
+    };
+
+    // Clone the definition and inject the findings (when supplied) into the task
+    // as a read-only "Reviewer findings" preamble, mirroring what the
+    // @adf:pr-remediation trigger comment carries in production.
+    let mut def = def.clone();
+    if let Some(path) = &findings {
+        match std::fs::read_to_string(path) {
+            Ok(body) => {
+                def.task = format!(
+                    "## Reviewer findings (verbatim, read-only)\n\n{}\n\n---\n\n{}",
+                    body.trim_end(),
+                    def.task
+                );
+            }
+            Err(e) => {
+                eprintln!(
+                    "synthetic run: failed to read --findings {}: {e}",
+                    path.display()
+                );
+                let report =
+                    synthetic_failure_report(agent_name, &project, "failed to read findings file");
+                print_validation_report(&report, format);
+                return ExitCode::from(1);
+            }
+        }
+    }
+
+    // Build the orchestrator and spawn through the existing event-aware path.
+    // run_synthetic is synchronous but the spawn path is async; bridge via a
+    // current-thread runtime, or block_in_place when already inside a runtime.
+    // `AgentOrchestrator::new` itself spawns reactor-bound tasks, so both the
+    // construction and the spawn must run inside a Tokio runtime.
+    let event_desc = format!("{event:?}");
+    let cfg = config.clone();
+    let drive = async move {
+        let mut orch = AgentOrchestrator::new(cfg)?;
+        orch.spawn_agent_with_event(&def, Some(&event)).await
+    };
+
+    let result = match tokio::runtime::Handle::try_current() {
+        Ok(handle) => tokio::task::block_in_place(|| handle.block_on(drive)),
+        Err(_) => {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    eprintln!("synthetic run: failed to build runtime: {e}");
+                    let report =
+                        synthetic_failure_report(agent_name, &project, "failed to build runtime");
+                    print_validation_report(&report, format);
+                    return ExitCode::from(1);
+                }
+            };
+            rt.block_on(drive)
+        }
+    };
+
+    match result {
+        Ok(()) => {
+            println!("synthetic run: spawned agent '{agent_name}' for {event_desc}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("synthetic run: failed to spawn '{}': {e}", agent_name);
+            let report = synthetic_failure_report(agent_name, &project, "spawn failed");
+            print_validation_report(&report, format);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn synthetic_failure_report(
+    agent_name: &str,
+    project: &Option<String>,
+    warning: &str,
+) -> AgentRuntimeValidationReport {
+    AgentRuntimeValidationReport {
         agent_name: agent_name.to_string(),
-        project: project.unwrap_or_else(|| LEGACY_PROJECT.to_string()),
+        project: project
+            .clone()
+            .unwrap_or_else(|| LEGACY_PROJECT.to_string()),
         layer: "unknown".to_string(),
         schedule: None,
-        cli_tool: "".to_string(),
+        cli_tool: String::new(),
         model: None,
         working_dir: ".".to_string(),
         repo_ok: false,
@@ -457,10 +598,8 @@ pub fn run_synthetic(
         runnable: false,
         cli_tool_probe: None,
         model_probe: None,
-        warnings: vec!["synthetic run not yet implemented".to_string()],
-    };
-    print_validation_report(&report, format);
-    ExitCode::from(1)
+        warnings: vec![warning.to_string()],
+    }
 }
 
 fn print_validation_report(report: &AgentRuntimeValidationReport, format: OutputFormat) {
@@ -606,6 +745,31 @@ mod tests {
     }
 
     #[test]
+    fn parse_run_with_findings() {
+        let args = vec![
+            "run".to_string(),
+            "pr-remediation".to_string(),
+            "--synthetic-event".to_string(),
+            "pr".to_string(),
+            "--pr".to_string(),
+            "17".to_string(),
+            "--findings".to_string(),
+            "/tmp/findings.md".to_string(),
+        ];
+        let cmd = parse_agent_args(&args).unwrap();
+        let AgentSubcommand::RunSynthetic {
+            agent_name,
+            findings,
+            ..
+        } = cmd
+        else {
+            panic!("expected RunSynthetic")
+        };
+        assert_eq!(agent_name, "pr-remediation");
+        assert_eq!(findings, Some(PathBuf::from("/tmp/findings.md")));
+    }
+
+    #[test]
     fn parse_run_with_synthetic_push() {
         let args = vec![
             "run".to_string(),
@@ -725,8 +889,8 @@ mod tests {
         assert!(!is_cron_schedule_valid("60 0 * * *"));
     }
 
-    use crate::config::{AgentDefinition, AgentLayer};
     use crate::OrchestratorConfig;
+    use crate::config::{AgentDefinition, AgentLayer};
     use tempfile::TempDir;
 
     fn test_config(agents: Vec<AgentDefinition>) -> OrchestratorConfig {

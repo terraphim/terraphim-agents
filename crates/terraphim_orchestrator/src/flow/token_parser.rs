@@ -50,48 +50,48 @@ pub fn parse_token_usage(output: &str) -> TokenUsage {
     }
 
     // Try Anthropic specific pattern if not found
-    if usage.input_tokens.is_none() || usage.output_tokens.is_none() {
-        if let Some(caps) = RE_ANTHROPIC_USAGE.captures(output) {
-            if let Ok(input) = caps[1].parse::<u64>() {
-                usage.input_tokens = Some(input);
-            }
-            if let Ok(output) = caps[2].parse::<u64>() {
-                usage.output_tokens = Some(output);
-            }
+    if (usage.input_tokens.is_none() || usage.output_tokens.is_none())
+        && let Some(caps) = RE_ANTHROPIC_USAGE.captures(output)
+    {
+        if let Ok(input) = caps[1].parse::<u64>() {
+            usage.input_tokens = Some(input);
+        }
+        if let Ok(output) = caps[2].parse::<u64>() {
+            usage.output_tokens = Some(output);
         }
     }
 
     // Try JSON pattern
-    if usage.input_tokens.is_none() || usage.output_tokens.is_none() {
-        if let Some(caps) = RE_JSON_USAGE.captures(output) {
-            if let Ok(input) = caps[1].parse::<u64>() {
-                usage.input_tokens = Some(input);
-            }
-            if let Ok(output) = caps[2].parse::<u64>() {
-                usage.output_tokens = Some(output);
-            }
+    if (usage.input_tokens.is_none() || usage.output_tokens.is_none())
+        && let Some(caps) = RE_JSON_USAGE.captures(output)
+    {
+        if let Ok(input) = caps[1].parse::<u64>() {
+            usage.input_tokens = Some(input);
+        }
+        if let Ok(output) = caps[2].parse::<u64>() {
+            usage.output_tokens = Some(output);
         }
     }
 
     // Extract total tokens if present
-    if let Some(caps) = RE_TOTAL_TOKENS.captures(output) {
-        if let Ok(total) = caps[1].parse::<u64>() {
-            usage.total_tokens = Some(total);
-        }
+    if let Some(caps) = RE_TOTAL_TOKENS.captures(output)
+        && let Ok(total) = caps[1].parse::<u64>()
+    {
+        usage.total_tokens = Some(total);
     }
 
     // Calculate total if we have input and output
-    if usage.total_tokens.is_none() {
-        if let (Some(input), Some(output)) = (usage.input_tokens, usage.output_tokens) {
-            usage.total_tokens = Some(input + output);
-        }
+    if usage.total_tokens.is_none()
+        && let (Some(input), Some(output)) = (usage.input_tokens, usage.output_tokens)
+    {
+        usage.total_tokens = Some(input + output);
     }
 
     // Extract cost
-    if let Some(caps) = RE_COST_USD.captures(output) {
-        if let Ok(cost) = caps[1].parse::<f64>() {
-            usage.cost_usd = Some(cost);
-        }
+    if let Some(caps) = RE_COST_USD.captures(output)
+        && let Ok(cost) = caps[1].parse::<f64>()
+    {
+        usage.cost_usd = Some(cost);
     }
 
     usage

@@ -260,7 +260,9 @@ mod tests {
     /// helper in `scope::tests::setup_git_repo` but kept inline here
     /// so the unit tests are self-contained.
     fn init_git_repo() -> TempDir {
-        std::env::remove_var("GIT_INDEX_FILE");
+        unsafe {
+            std::env::remove_var("GIT_INDEX_FILE");
+        }
         let temp_dir = TempDir::new().expect("temp dir");
         let repo = temp_dir.path();
         let run = |args: &[&str]| {

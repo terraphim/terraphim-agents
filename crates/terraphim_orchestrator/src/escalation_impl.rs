@@ -8,7 +8,7 @@
 use terraphim_types::*;
 use tracing::{info, warn};
 
-use crate::{error_signatures, AgentOrchestrator, CompoundReviewResult, OutputPoster};
+use crate::{AgentOrchestrator, CompoundReviewResult, OutputPoster, error_signatures};
 
 impl AgentOrchestrator {
     /// Sanitise finding text for use in issue title.
@@ -117,13 +117,13 @@ impl AgentOrchestrator {
             "### Finding\n\n{}\n\n",
             Self::sanitise_for_body(&finding.finding)
         ));
-        if let Some(ref suggestion) = finding.suggestion {
-            if !suggestion.is_empty() {
-                body.push_str(&format!(
-                    "### Suggested Fix\n\n{}\n",
-                    Self::sanitise_for_body(suggestion)
-                ));
-            }
+        if let Some(ref suggestion) = finding.suggestion
+            && !suggestion.is_empty()
+        {
+            body.push_str(&format!(
+                "### Suggested Fix\n\n{}\n",
+                Self::sanitise_for_body(suggestion)
+            ));
         }
 
         // Skip labels for now - Gitea API has issues with label format

@@ -318,15 +318,15 @@ fn default_fetch_timeout() -> u64 {
 /// 2. `$HOME/.cache/terraphim/skills`
 /// 3. `$TMPDIR/terraphim/skills` (last resort - file-system-writable)
 fn default_cache_dir() -> PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
-        if !xdg.is_empty() {
-            return PathBuf::from(xdg).join("terraphim/skills");
-        }
+    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg).join("terraphim/skills");
     }
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.is_empty() {
-            return PathBuf::from(home).join(".cache/terraphim/skills");
-        }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        return PathBuf::from(home).join(".cache/terraphim/skills");
     }
     std::env::temp_dir().join("terraphim/skills")
 }
@@ -1728,30 +1728,30 @@ impl OrchestratorConfig {
     /// banned LLM providers (C1), and mixed single/multi-project mode.
     pub fn validate(&self) -> Result<(), crate::error::OrchestratorError> {
         // Validate workflow config if present
-        if let Some(ref workflow) = self.workflow {
-            if workflow.enabled {
-                if workflow.tracker.api_key.is_empty() {
-                    return Err(crate::error::OrchestratorError::Config(
-                        "workflow.tracker.api_key is required when workflow is enabled".into(),
-                    ));
-                }
-                if workflow.tracker.endpoint.is_empty() {
-                    return Err(crate::error::OrchestratorError::Config(
-                        "workflow.tracker.endpoint is required when workflow is enabled".into(),
-                    ));
-                }
+        if let Some(ref workflow) = self.workflow
+            && workflow.enabled
+        {
+            if workflow.tracker.api_key.is_empty() {
+                return Err(crate::error::OrchestratorError::Config(
+                    "workflow.tracker.api_key is required when workflow is enabled".into(),
+                ));
+            }
+            if workflow.tracker.endpoint.is_empty() {
+                return Err(crate::error::OrchestratorError::Config(
+                    "workflow.tracker.endpoint is required when workflow is enabled".into(),
+                ));
             }
         }
 
         // Validate pre-check strategies
         for agent in &self.agents {
-            if let Some(PreCheckStrategy::GiteaIssue { .. }) = &agent.pre_check {
-                if self.workflow.is_none() {
-                    return Err(crate::error::OrchestratorError::PreCheckConfig {
-                        agent: agent.name.clone(),
-                        reason: "gitea-issue strategy requires [workflow] config section".into(),
-                    });
-                }
+            if let Some(PreCheckStrategy::GiteaIssue { .. }) = &agent.pre_check
+                && self.workflow.is_none()
+            {
+                return Err(crate::error::OrchestratorError::PreCheckConfig {
+                    agent: agent.name.clone(),
+                    reason: "gitea-issue strategy requires [workflow] config section".into(),
+                });
             }
         }
 
@@ -1842,42 +1842,42 @@ impl OrchestratorConfig {
 
         // D2: grace_period_secs range validation (5s - 300s)
         for agent in &self.agents {
-            if let Some(grace) = agent.grace_period_secs {
-                if !(GRACE_PERIOD_MIN_SECS..=GRACE_PERIOD_MAX_SECS).contains(&grace) {
-                    return Err(crate::error::OrchestratorError::AgentFieldOutOfRange {
-                        agent: agent.name.clone(),
-                        field: "grace_period_secs".into(),
-                        value: grace,
-                        min: GRACE_PERIOD_MIN_SECS,
-                        max: GRACE_PERIOD_MAX_SECS,
-                    });
-                }
+            if let Some(grace) = agent.grace_period_secs
+                && !(GRACE_PERIOD_MIN_SECS..=GRACE_PERIOD_MAX_SECS).contains(&grace)
+            {
+                return Err(crate::error::OrchestratorError::AgentFieldOutOfRange {
+                    agent: agent.name.clone(),
+                    field: "grace_period_secs".into(),
+                    value: grace,
+                    min: GRACE_PERIOD_MIN_SECS,
+                    max: GRACE_PERIOD_MAX_SECS,
+                });
             }
         }
 
         // D3: max_cpu_seconds range validation (60s - 7200s)
         for agent in &self.agents {
-            if let Some(cpu) = agent.max_cpu_seconds {
-                if !(MAX_CPU_MIN_SECS..=MAX_CPU_MAX_SECS).contains(&cpu) {
-                    return Err(crate::error::OrchestratorError::AgentFieldOutOfRange {
-                        agent: agent.name.clone(),
-                        field: "max_cpu_seconds".into(),
-                        value: cpu,
-                        min: MAX_CPU_MIN_SECS,
-                        max: MAX_CPU_MAX_SECS,
-                    });
-                }
+            if let Some(cpu) = agent.max_cpu_seconds
+                && !(MAX_CPU_MIN_SECS..=MAX_CPU_MAX_SECS).contains(&cpu)
+            {
+                return Err(crate::error::OrchestratorError::AgentFieldOutOfRange {
+                    agent: agent.name.clone(),
+                    field: "max_cpu_seconds".into(),
+                    value: cpu,
+                    min: MAX_CPU_MIN_SECS,
+                    max: MAX_CPU_MAX_SECS,
+                });
             }
         }
 
         // D4: RoutingConfig probe_ttl_secs minimum validation (60s) if routing is enabled
-        if let Some(ref routing) = self.routing {
-            if routing.probe_ttl_secs < PROBE_TTL_MIN_SECS {
-                return Err(crate::error::OrchestratorError::ProbeTtlTooShort {
-                    value: routing.probe_ttl_secs,
-                    min: PROBE_TTL_MIN_SECS,
-                });
-            }
+        if let Some(ref routing) = self.routing
+            && routing.probe_ttl_secs < PROBE_TTL_MIN_SECS
+        {
+            return Err(crate::error::OrchestratorError::ProbeTtlTooShort {
+                value: routing.probe_ttl_secs,
+                min: PROBE_TTL_MIN_SECS,
+            });
         }
 
         Ok(())
@@ -3392,12 +3392,16 @@ required_merge_contexts = [
     /// behavioural change for un-migrated deployments.
     #[test]
     fn pr_dispatch_default_required_merge_contexts_empty() {
-        assert!(PrDispatchConfig::default()
-            .required_merge_contexts
-            .is_empty());
-        assert!(PrDispatchConfig::legacy_default()
-            .required_merge_contexts
-            .is_empty());
+        assert!(
+            PrDispatchConfig::default()
+                .required_merge_contexts
+                .is_empty()
+        );
+        assert!(
+            PrDispatchConfig::legacy_default()
+                .required_merge_contexts
+                .is_empty()
+        );
     }
 
     /// Issue #2116: a `[pr_dispatch]` block in an include carrying
@@ -3898,15 +3902,21 @@ task = "test"
 
     #[test]
     fn expand_env_vars_substitutes_set_variable() {
-        std::env::set_var("_TEST_EXPAND_VAR_1546", "my_secret_value");
+        unsafe {
+            std::env::set_var("_TEST_EXPAND_VAR_1546", "my_secret_value");
+        }
         let result = expand_env_vars("secret = \"${_TEST_EXPAND_VAR_1546}\"");
         assert_eq!(result, "secret = \"my_secret_value\"");
-        std::env::remove_var("_TEST_EXPAND_VAR_1546");
+        unsafe {
+            std::env::remove_var("_TEST_EXPAND_VAR_1546");
+        }
     }
 
     #[test]
     fn expand_env_vars_empty_string_for_unset_variable() {
-        std::env::remove_var("_TEST_UNSET_VAR_1546");
+        unsafe {
+            std::env::remove_var("_TEST_UNSET_VAR_1546");
+        }
         let result = expand_env_vars("secret = \"${_TEST_UNSET_VAR_1546}\"");
         // Unset variable expands to empty string
         assert_eq!(result, "secret = \"\"");

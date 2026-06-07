@@ -89,3 +89,70 @@ Step 6 -- submit:
 Constraints: subscription models only; British English in any prose; no emoji;
 never use the `timeout` command; one PR per run.
 '''
+
+# ---------------------------------------------------------------------------
+# pr-remediation -- consumes the structured pr-review verdict and fixes the PR
+# in place. A DISTINCT agent (NOT implementation-swarm, which opens new PRs).
+# ---------------------------------------------------------------------------
+#
+# Subscription-only `cli_tool = "claude"` (C1); NEVER an `opencode/` or
+# `github-copilot/` model prefix. Model selection is left to KG routing.
+#
+# NOTE on allowed-tools and terraphim_role: the disciplined `/disciplined-*`
+# skills require `Skill,Task` in the agent CLI allowed-tools, and this agent
+# is intended to run under the "Ferrox Rust" terraphim role with the "ferrox"
+# persona. The repo-local `[[agents]]` schema (TomlAdfAgent) does not currently
+# carry `allowed_tools` or `terraphim_role` keys, so those are expressed in the
+# task prompt and persona below; when the schema gains those fields, set
+# `allowed_tools = "Skill,Task,Read,Edit,Write,Bash"` and
+# `terraphim_role = "Ferrox Rust"` here.
+[[agents]]
+name = "pr-remediation"
+layer = "Core"
+cli_tool = "claude"
+persona = "ferrox"
+skill_chain = [
+    "disciplined-research",
+    "disciplined-design",
+    "disciplined-implementation",
+    "disciplined-verification",
+]
+capabilities = ["remediation", "rust-development"]
+# Event-only: dispatched solely by the @adf:pr-remediation mention; never on a
+# cron schedule and never as a mention-eligible interactive agent.
+event_only = true
+task = """Remediate the structured pr-review findings on the CURRENT PR. Do NOT
+open a new PR. Do NOT merge.
+
+You are running under the "ferrox" persona / "Ferrox Rust" terraphim role. The
+/disciplined-* skills require Skill,Task in your allowed tools.
+
+INPUT CONTRACT (read-only): the triggering comment body contains the verbatim
+structured pr-review output -- the confidence header (confidence N/5), the
+Inline Findings list (each tagged P0/P1/P2), and the P0/P1 counts. There are no
+P0 findings (remediation is CONDITIONAL-only).
+
+1. Read the PR ($ADF_PR_NUMBER) and the latest pr-reviewer verdict comment on
+   it. Identify the head ref (the PR source branch), NOT main.
+2. git fetch && git checkout <pr-head-ref>   # the SAME branch the PR points at
+3. Apply the disciplined skills to address EVERY Inline Finding that lowered
+   confidence (all P1, and any P2 you can), raising confidence above the
+   auto-merge threshold:
+     /disciplined-research        -> understand each finding in context
+     /disciplined-design          -> plan the minimal fix
+     /disciplined-implementation  -> apply the fix
+     /disciplined-verification    -> prove it
+4. Run: cargo check && cargo clippy -- -D warnings && cargo fmt --all -- --check
+   and the affected `cargo test`.
+5. Commit referencing the PR and push to the SAME branch (this re-triggers the
+   four verdict checks; the SAME structured reviewers re-run on the new SHA):
+     git add -A
+     git commit -m "fix: address pr-review findings on PR #$ADF_PR_NUMBER"
+     git push origin HEAD
+6. Post a short remediation note on the PR summarising what was fixed. Do NOT
+   include an @adf: mention (it must not re-trigger the loop) and do NOT merge.
+
+If you cannot raise confidence (a finding needs human judgement), post a note
+saying so and stop -- the orchestrator's confidence-not-improving guard will
+then escalate to a human on the next tick.
+"""

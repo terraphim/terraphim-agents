@@ -27,7 +27,7 @@ use terraphim_orchestrator::control_plane::routing::{
 use terraphim_orchestrator::control_plane::telemetry::{CompletionEvent, TokenBreakdown};
 use terraphim_orchestrator::cost_tracker::{BudgetVerdict, CostTracker};
 use terraphim_orchestrator::provider_budget::{
-    provider_has_budget, provider_key_for_model, ProviderBudgetConfig, ProviderBudgetTracker,
+    ProviderBudgetConfig, ProviderBudgetTracker, provider_has_budget, provider_key_for_model,
 };
 use terraphim_orchestrator::{
     AgentDefinition, AgentLayer, AgentOrchestrator, CompoundReviewConfig, NightwatchConfig,

@@ -15,9 +15,9 @@ use crate::config::AgentDefinition;
 #[cfg(feature = "quickwit")]
 use crate::quickwit;
 use crate::{
-    agent_key, build_spawn_context_for_agent, control_plane, kg_router, project_control,
-    requires_isolated_worktree, AgentOrchestrator, ManagedAgent, OrchestratorError, PreCheckResult,
-    SyntheticEvent,
+    AgentOrchestrator, ManagedAgent, OrchestratorError, PreCheckResult, SyntheticEvent, agent_key,
+    build_spawn_context_for_agent, control_plane, kg_router, project_control,
+    requires_isolated_worktree,
 };
 
 impl AgentOrchestrator {
@@ -55,21 +55,20 @@ impl AgentOrchestrator {
 
         // === DISK SPACE GUARD ===
         let threshold = self.config.disk_usage_threshold;
-        if threshold < 100 {
-            if let Some(usage) = Self::check_disk_usage_percent() {
-                if usage >= threshold {
-                    error!(
-                        agent = %def.name,
-                        disk_usage_percent = usage,
-                        threshold,
-                        "refusing to spawn agent: disk usage above threshold"
-                    );
-                    return Err(OrchestratorError::Config(format!(
-                        "disk usage {}% >= {}% threshold, refusing to spawn {}",
-                        usage, threshold, def.name
-                    )));
-                }
-            }
+        if threshold < 100
+            && let Some(usage) = Self::check_disk_usage_percent()
+            && usage >= threshold
+        {
+            error!(
+                agent = %def.name,
+                disk_usage_percent = usage,
+                threshold,
+                "refusing to spawn agent: disk usage above threshold"
+            );
+            return Err(OrchestratorError::Config(format!(
+                "disk usage {}% >= {}% threshold, refusing to spawn {}",
+                usage, threshold, def.name
+            )));
         }
 
         // === BUDGET GATE ===
@@ -201,26 +200,26 @@ impl AgentOrchestrator {
                 let decision =
                     router.route_agent_with_tier(&def.task, def.default_tier.as_deref())?;
                 // If primary provider is unhealthy, try fallback routes
-                if !unhealthy.is_empty() {
-                    if let Some(healthy_route) = decision.first_healthy_route(&unhealthy) {
-                        info!(
-                            agent = %def.name,
-                            concept = %decision.matched_concept,
-                            provider = %healthy_route.provider,
-                            model = %healthy_route.model,
-                            skipped_unhealthy = ?unhealthy,
-                            "KG routed to fallback (primary unhealthy)"
-                        );
-                        return Some(kg_router::KgRouteDecision {
-                            provider: healthy_route.provider.clone(),
-                            model: healthy_route.model.clone(),
-                            action: healthy_route.action.clone(),
-                            confidence: decision.confidence * 0.9,
-                            matched_concept: decision.matched_concept,
-                            priority: decision.priority,
-                            fallback_routes: decision.fallback_routes,
-                        });
-                    }
+                if !unhealthy.is_empty()
+                    && let Some(healthy_route) = decision.first_healthy_route(&unhealthy)
+                {
+                    info!(
+                        agent = %def.name,
+                        concept = %decision.matched_concept,
+                        provider = %healthy_route.provider,
+                        model = %healthy_route.model,
+                        skipped_unhealthy = ?unhealthy,
+                        "KG routed to fallback (primary unhealthy)"
+                    );
+                    return Some(kg_router::KgRouteDecision {
+                        provider: healthy_route.provider.clone(),
+                        model: healthy_route.model.clone(),
+                        action: healthy_route.action.clone(),
+                        confidence: decision.confidence * 0.9,
+                        matched_concept: decision.matched_concept,
+                        priority: decision.priority,
+                        fallback_routes: decision.fallback_routes,
+                    });
                 }
                 Some(decision)
             });
@@ -235,10 +234,10 @@ impl AgentOrchestrator {
                     "model selected via KG tier routing"
                 );
                 // Extract CLI tool from action template (first word = CLI path)
-                if let Some(ref action) = kg.action {
-                    if let Some(cli) = action.split_whitespace().next() {
-                        kg_cli_override = Some(cli.to_string());
-                    }
+                if let Some(ref action) = kg.action
+                    && let Some(cli) = action.split_whitespace().next()
+                {
+                    kg_cli_override = Some(cli.to_string());
                 }
                 Some(kg.model.clone())
             } else if let Some(m) = &def.model {
@@ -640,10 +639,10 @@ impl AgentOrchestrator {
             "Severity: CRITICAL\nFinding: {}\n",
             finding.finding
         ));
-        if let Some(ref suggestion) = finding.suggestion {
-            if !suggestion.is_empty() {
-                prompt.push_str(&format!("Suggested approach: {}\n", suggestion));
-            }
+        if let Some(ref suggestion) = finding.suggestion
+            && !suggestion.is_empty()
+        {
+            prompt.push_str(&format!("Suggested approach: {}\n", suggestion));
         }
         prompt.push_str(
             "\nInstructions:\n\

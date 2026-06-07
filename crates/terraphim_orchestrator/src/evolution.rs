@@ -418,9 +418,10 @@ mod tests {
     fn test_lesson_noop_when_disabled() {
         let config = EvolutionConfig::default();
         let mut mgr = EvolutionManager::new(config);
-        assert!(mgr
-            .record_lesson("test", "title", "ctx", "insight", "Technical")
-            .is_ok());
+        assert!(
+            mgr.record_lesson("test", "title", "ctx", "insight", "Technical")
+                .is_ok()
+        );
     }
 
     #[cfg(feature = "evolution")]
@@ -492,9 +493,10 @@ mod tests {
         mgr.ensure_agent("test-agent");
         let key = mgr.snapshot_on_exit("test-agent");
         assert!(key.is_some());
-        assert!(key
-            .unwrap()
-            .starts_with("agent_test-agent/evolution/index/"));
+        assert!(
+            key.unwrap()
+                .starts_with("agent_test-agent/evolution/index/")
+        );
     }
 
     #[cfg(feature = "evolution")]

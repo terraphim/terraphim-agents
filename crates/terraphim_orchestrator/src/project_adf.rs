@@ -3,8 +3,8 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{AgentDefinition, AgentLayer, PrDispatchConfig, PrDispatchEntry, Project};
 use crate::OrchestratorError;
+use crate::config::{AgentDefinition, AgentLayer, PrDispatchConfig, PrDispatchEntry, Project};
 
 impl FromStr for AgentLayer {
     type Err = String;
@@ -179,10 +179,10 @@ impl ProjectAdfConfig {
 
         while let Some(dir) = current {
             let terraphim_dir = dir.join(".terraphim");
-            if terraphim_dir.is_dir() {
-                if let Ok(canonical) = terraphim_dir.canonicalize() {
-                    return Some(canonical);
-                }
+            if terraphim_dir.is_dir()
+                && let Ok(canonical) = terraphim_dir.canonicalize()
+            {
+                return Some(canonical);
             }
             current = dir.parent().map(|p| p.to_path_buf());
         }
@@ -347,7 +347,9 @@ task = "Run safety checks"
     #[test]
     fn discover_and_load_expands_env_vars() {
         let tmp = TempDir::new().unwrap();
-        std::env::set_var("TEST_ADF_PROJECT_ID", "env-project-id");
+        unsafe {
+            std::env::set_var("TEST_ADF_PROJECT_ID", "env-project-id");
+        }
         let project_dir = temp_project_with_adf(
             &tmp,
             r#"
@@ -360,7 +362,9 @@ name = "Test"
             .unwrap()
             .expect("adf.toml must be found");
         assert_eq!(result.project_id, "env-project-id");
-        std::env::remove_var("TEST_ADF_PROJECT_ID");
+        unsafe {
+            std::env::remove_var("TEST_ADF_PROJECT_ID");
+        }
     }
 
     #[test]

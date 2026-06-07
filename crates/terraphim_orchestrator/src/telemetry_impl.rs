@@ -6,7 +6,7 @@ use terraphim_spawner::output::OutputEvent;
 use tokio::sync::broadcast;
 use tracing::{info, warn};
 
-use crate::{control_plane, cost_tracker, evolution, provider_budget, quickwit, AgentOrchestrator};
+use crate::{AgentOrchestrator, control_plane, cost_tracker, evolution, provider_budget, quickwit};
 
 impl AgentOrchestrator {
     /// Drain broadcast output events from all active agents into nightwatch.
@@ -165,24 +165,23 @@ impl AgentOrchestrator {
             if event.cost_usd > 0.0 {
                 self.cost_tracker.record_cost(agent_name, event.cost_usd);
 
-                if let Some(tracker) = self.provider_budget_tracker.as_ref() {
-                    if let Some(provider_key) =
+                if let Some(tracker) = self.provider_budget_tracker.as_ref()
+                    && let Some(provider_key) =
                         provider_budget::provider_key_for_model(&event.model)
-                    {
-                        let verdict = tracker.record_cost(provider_key, event.cost_usd);
-                        if matches!(
-                            verdict,
-                            cost_tracker::BudgetVerdict::Exhausted { .. }
-                                | cost_tracker::BudgetVerdict::NearExhaustion { .. }
-                        ) {
-                            warn!(
-                                provider = provider_key,
-                                agent = agent_name.as_str(),
-                                cost_usd = event.cost_usd,
-                                verdict = ?verdict,
-                                "provider budget pressure recorded"
-                            );
-                        }
+                {
+                    let verdict = tracker.record_cost(provider_key, event.cost_usd);
+                    if matches!(
+                        verdict,
+                        cost_tracker::BudgetVerdict::Exhausted { .. }
+                            | cost_tracker::BudgetVerdict::NearExhaustion { .. }
+                    ) {
+                        warn!(
+                            provider = provider_key,
+                            agent = agent_name.as_str(),
+                            cost_usd = event.cost_usd,
+                            verdict = ?verdict,
+                            "provider budget pressure recorded"
+                        );
                     }
                 }
             }

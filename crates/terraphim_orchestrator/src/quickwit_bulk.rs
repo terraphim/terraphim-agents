@@ -9,10 +9,10 @@
 
 use std::time::Duration;
 
-use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
 use reqwest::Body;
-use reqwest_retry::policies::ExponentialBackoff;
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
 use reqwest_retry::RetryTransientMiddleware;
+use reqwest_retry::policies::ExponentialBackoff;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
@@ -192,19 +192,18 @@ impl QuickwitEsBulkSink {
         if error_count > 0 {
             // Log details of failed items
             for item in &bulk_response.items {
-                if let Some(idx) = &item.index {
-                    if idx.status >= 400 {
-                        if let Some(error) = &idx.error {
-                            warn!(
-                                index = %idx.index,
-                                id = %idx.id,
-                                status = idx.status,
-                                error_type = %error.error_type,
-                                reason = %error.reason,
-                                "bulk item failed"
-                            );
-                        }
-                    }
+                if let Some(idx) = &item.index
+                    && idx.status >= 400
+                    && let Some(error) = &idx.error
+                {
+                    warn!(
+                        index = %idx.index,
+                        id = %idx.id,
+                        status = idx.status,
+                        error_type = %error.error_type,
+                        reason = %error.reason,
+                        "bulk item failed"
+                    );
                 }
             }
         }

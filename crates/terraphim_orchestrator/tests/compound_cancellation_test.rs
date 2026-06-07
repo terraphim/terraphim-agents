@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use tokio::time::sleep;
 
-use terraphim_orchestrator::scope::{test_support::setup_git_repo, WORKTREE_REVIEW_PREFIX};
+use terraphim_orchestrator::scope::{WORKTREE_REVIEW_PREFIX, test_support::setup_git_repo};
 use terraphim_orchestrator::{CompoundReviewWorkflow, ReviewGroupDef, SwarmConfig};
 use terraphim_types::FindingCategory;
 

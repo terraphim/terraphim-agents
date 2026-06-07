@@ -91,17 +91,17 @@ pub mod worktree_guard;
 
 pub use agent_registry::{AgentKey, AgentRegistry, AgentScope, AgentSource, RegisteredAgent};
 pub use agent_run_command::{
-    applicable_modes, is_cron_schedule_valid, parse_agent_args, run_synthetic, run_validate,
-    run_validate_all, schedule_for_agent, validate_agent_all_modes, AgentSubcommand,
-    AgentValidateAllReport, OutputFormat,
+    AgentSubcommand, AgentValidateAllReport, OutputFormat, applicable_modes,
+    is_cron_schedule_valid, parse_agent_args, run_synthetic, run_synthetic_with_findings,
+    run_validate, run_validate_all, schedule_for_agent, validate_agent_all_modes,
 };
 pub use agent_run_record::{
     AgentRunRecord, ExitClass, ExitClassification, ExitClassifier, RunTrigger,
 };
 pub use agent_runner::{
-    probe_cli_tool, probe_model_available, run_agent_synthetic, validate_agent_runtime,
     AgentRunRequest, AgentRuntimeValidationReport, GiteaTargetReport, ModeResult, SyntheticEvent,
-    TriggerMode,
+    TriggerMode, probe_cli_tool, probe_model_available, run_agent_synthetic,
+    validate_agent_runtime,
 };
 pub use compound::{CompoundReviewResult, CompoundReviewWorkflow, ReviewGroupDef, SwarmConfig};
 pub use concurrency::{ConcurrencyController, FairnessPolicy, ModeQuotas};
@@ -118,11 +118,11 @@ pub use dual_mode::DualModeOrchestrator;
 pub use error::OrchestratorError;
 pub use handoff::{HandoffBuffer, HandoffContext, HandoffLedger};
 pub use mention::{
-    migrate_legacy_mention_cursor, parse_mention_tokens, parse_mentions, resolve_mention,
-    resolve_persona_mention, DetectedMention, MentionCursor, MentionTokens, MentionTracker,
+    DetectedMention, MentionCursor, MentionTokens, MentionTracker, migrate_legacy_mention_cursor,
+    parse_mention_tokens, parse_mentions, resolve_mention, resolve_persona_mention,
 };
 pub use mention_chain::{
-    MentionChainError, MentionChainTracker, MentionContextArgs, DEFAULT_MAX_MENTION_DEPTH,
+    DEFAULT_MAX_MENTION_DEPTH, MentionChainError, MentionChainTracker, MentionContextArgs,
 };
 pub use metrics_persistence::{
     InMemoryMetricsPersistence, MetricsPersistence, MetricsPersistenceConfig,
@@ -130,18 +130,18 @@ pub use metrics_persistence::{
 };
 pub use mode::{IssueMode, TimeMode};
 pub use nightwatch::{
-    dual_panel_evaluate, validate_certificate, Claim, CorrectionAction, CorrectionLevel,
-    DriftAlert, DriftMetrics, DriftScore, DualPanelResult, NightwatchMonitor, RateLimitTracker,
-    RateLimitWindow, ReasoningCertificate,
+    Claim, CorrectionAction, CorrectionLevel, DriftAlert, DriftMetrics, DriftScore,
+    DualPanelResult, NightwatchMonitor, RateLimitTracker, RateLimitWindow, ReasoningCertificate,
+    dual_panel_evaluate, validate_certificate,
 };
 pub use output_poster::OutputPoster;
 pub use persona::{MetapromptRenderError, MetapromptRenderer, PersonaRegistry};
 pub use project_adf::ProjectAdfConfig;
 #[cfg(feature = "quickwit")]
 pub use quickwit_bulk::QuickwitEsBulkSink;
-pub use rate_limiter::{is_rate_limit_backoff_enabled, RateLimiter};
+pub use rate_limiter::{RateLimiter, is_rate_limit_backoff_enabled};
 pub use scheduler::{ScheduleEvent, TimeScheduler};
-pub use worktree_guard::{with_worktree_guard, with_worktree_guard_async, WorktreeGuard};
+pub use worktree_guard::{WorktreeGuard, with_worktree_guard, with_worktree_guard_async};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -346,6 +346,19 @@ pub struct AgentOrchestrator {
     /// duplicate `[ADF] Auto-merge failed` issues for the same PR within
     /// a 24-hour window.
     auto_merge_failure_dedupe: pr_poller::AutoMergeFailureDedupe,
+    /// Per-`(project, pr, head_sha)` dedupe set for remediation dispatch
+    /// (Gitea terraphim-ai#2264): one `@adf:pr-remediation` trigger comment
+    /// per PR head revision. Reuses the [`pr_poller::AutoMergeDedupeSet`]
+    /// shape; in-memory, resets on restart.
+    remediation_dispatched: pr_poller::AutoMergeDedupeSet,
+    /// Per-`(project, pr)` remediation attempt counter and last-recorded
+    /// below-threshold confidence, keyed WITHOUT the SHA so attempts
+    /// accumulate across fix revisions (Gitea terraphim-ai#2264).
+    remediation_attempts: pr_poller::RemediationAttempts,
+    /// TTL-based one-shot dedupe for the remediation escalation comment so
+    /// repeated ticks on an exhausted/not-improving PR do not spam the PR
+    /// (Gitea terraphim-ai#2264).
+    remediation_escalated: pr_poller::AutoMergeFailureDedupe,
     /// Shared learning store. `None` when `learning.enabled = false` or
     /// when initialisation failed (graceful degradation).
     learning_store: Option<learning::SharedLearningStore>,
@@ -466,35 +479,32 @@ pub(crate) fn parse_reset_time(quota_line: &str) -> Option<Instant> {
             let after_digits = &rest[digits.len()..];
             let is_pm = after_digits.starts_with("pm");
             let is_am = after_digits.starts_with("am");
-            if is_pm || is_am {
-                if let Ok(h) = digits.parse::<u32>() {
-                    if h <= 12 {
-                        let hour_24 = match (h, is_pm) {
-                            (12, true) => 12,
-                            (12, false) => 0,
-                            (h, true) => h + 12,
-                            (h, false) => h,
-                        };
-                        if let Some(time) = chrono::NaiveTime::from_hms_opt(hour_24, 0, 0) {
-                            let now = chrono::Utc::now();
-                            let mut target_date = now.date_naive();
-                            let mut target_utc =
-                                chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(
-                                    target_date.and_time(time),
-                                    chrono::Utc,
-                                );
-                            if target_utc <= now {
-                                target_date += chrono::Duration::days(1);
-                                target_utc =
-                                    chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(
-                                        target_date.and_time(time),
-                                        chrono::Utc,
-                                    );
-                            }
-                            if let Ok(delta) = (target_utc - now).to_std() {
-                                return Some(Instant::now() + delta);
-                            }
-                        }
+            if (is_pm || is_am)
+                && let Ok(h) = digits.parse::<u32>()
+                && h <= 12
+            {
+                let hour_24 = match (h, is_pm) {
+                    (12, true) => 12,
+                    (12, false) => 0,
+                    (h, true) => h + 12,
+                    (h, false) => h,
+                };
+                if let Some(time) = chrono::NaiveTime::from_hms_opt(hour_24, 0, 0) {
+                    let now = chrono::Utc::now();
+                    let mut target_date = now.date_naive();
+                    let mut target_utc = chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(
+                        target_date.and_time(time),
+                        chrono::Utc,
+                    );
+                    if target_utc <= now {
+                        target_date += chrono::Duration::days(1);
+                        target_utc = chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(
+                            target_date.and_time(time),
+                            chrono::Utc,
+                        );
+                    }
+                    if let Ok(delta) = (target_utc - now).to_std() {
+                        return Some(Instant::now() + delta);
                     }
                 }
             }
@@ -506,24 +516,21 @@ pub(crate) fn parse_reset_time(quota_line: &str) -> Option<Instant> {
         if let Some(time_str) = rest
             .strip_suffix(" utc")
             .or_else(|| rest.strip_suffix(" utc."))
+            && let Ok(hour_min) = chrono::NaiveTime::parse_from_str(time_str.trim(), "%H:%M")
         {
-            if let Ok(hour_min) = chrono::NaiveTime::parse_from_str(time_str.trim(), "%H:%M") {
-                let now = chrono::Utc::now();
-                let mut target_date = now.date_naive();
+            let now = chrono::Utc::now();
+            let mut target_date = now.date_naive();
+            let target = target_date.and_time(hour_min);
+            let mut target_utc =
+                chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(target, chrono::Utc);
+            if target_utc <= now {
+                target_date += chrono::Duration::days(1);
                 let target = target_date.and_time(hour_min);
-                let mut target_utc =
+                target_utc =
                     chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(target, chrono::Utc);
-                if target_utc <= now {
-                    target_date += chrono::Duration::days(1);
-                    let target = target_date.and_time(hour_min);
-                    target_utc = chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(
-                        target,
-                        chrono::Utc,
-                    );
-                }
-                let delta = (target_utc - now).to_std().ok()?;
-                return Some(Instant::now() + delta);
             }
+            let delta = (target_utc - now).to_std().ok()?;
+            return Some(Instant::now() + delta);
         }
     }
 
@@ -671,10 +678,10 @@ pub(crate) fn build_spawn_context_for_agent(
             .with_env("GITEA_OWNER", gitea.owner.clone())
             .with_env("GITEA_REPO", gitea.repo.clone());
     }
-    if let Some(poster) = output_poster {
-        if let Some(token) = poster.agent_token(pid, &def.name) {
-            ctx = ctx.with_env("GITEA_TOKEN", token.to_string());
-        }
+    if let Some(poster) = output_poster
+        && let Some(token) = poster.agent_token(pid, &def.name)
+    {
+        ctx = ctx.with_env("GITEA_TOKEN", token.to_string());
     }
     ctx
 }
@@ -999,6 +1006,11 @@ impl AgentOrchestrator {
             auto_merge_failure_dedupe: pr_poller::AutoMergeFailureDedupe::new(
                 std::time::Duration::from_secs(86400),
             ),
+            remediation_dispatched: pr_poller::AutoMergeDedupeSet::new(),
+            remediation_attempts: pr_poller::RemediationAttempts::new(),
+            remediation_escalated: pr_poller::AutoMergeFailureDedupe::new(
+                std::time::Duration::from_secs(86400),
+            ),
             learning_store: None,
             learning_config,
             injected_learning_ids: HashMap::new(),
@@ -1056,10 +1068,10 @@ impl AgentOrchestrator {
                 counts: HashMap::new(),
                 last_failure_unix_secs: HashMap::new(),
             };
-            if let Ok(json) = serde_json::to_string(&state) {
-                if let Err(e) = std::fs::write(&path, json) {
-                    warn!(error = %e, "failed to persist restart state");
-                }
+            if let Ok(json) = serde_json::to_string(&state)
+                && let Err(e) = std::fs::write(&path, json)
+            {
+                warn!(error = %e, "failed to persist restart state");
             }
         }
     }
@@ -1122,12 +1134,12 @@ impl AgentOrchestrator {
         let now = chrono::Utc::now().timestamp();
         let window = self.restart_budget_window_secs();
         let last_failure = self.restart_last_failure_unix_secs.get(key).copied();
-        if let Some(last) = last_failure {
-            if now.saturating_sub(last) > window {
-                self.restart_counts.remove(key);
-                self.restart_last_failure_unix_secs.remove(key);
-                self.save_restart_state();
-            }
+        if let Some(last) = last_failure
+            && now.saturating_sub(last) > window
+        {
+            self.restart_counts.remove(key);
+            self.restart_last_failure_unix_secs.remove(key);
+            self.save_restart_state();
         }
         self.restart_counts.get(key).copied().unwrap_or(0)
     }
@@ -1197,6 +1209,24 @@ impl AgentOrchestrator {
         &self.auto_merge_enqueued
     }
 
+    /// Read-only access to the per-`(project, pr)` remediation attempt counter
+    /// (Gitea terraphim-ai#2264). Integration tests use this to assert the
+    /// bounded-attempt and confidence-not-improving behaviour across ticks.
+    pub fn remediation_attempts(&self) -> &pr_poller::RemediationAttempts {
+        &self.remediation_attempts
+    }
+
+    /// Test-support: clear the per-`(project, pr)` PR-poll rate limiter so an
+    /// integration test can drive multiple poll ticks of the SAME PR without
+    /// waiting out the 60-second floor (the project forbids `sleep` in tests).
+    /// Production never calls this; the limiter is reset only by process
+    /// restart in the running orchestrator.
+    #[doc(hidden)]
+    pub fn reset_pr_poll_rate_limiter_for_test(&mut self) {
+        self.pr_poll_rate_limiter =
+            pr_poller::PrPollRateLimiter::new(pr_poller::PR_POLL_MIN_INTERVAL);
+    }
+
     /// Run the orchestrator (blocks until shutdown signal).
     ///
     /// 1. Spawns all Safety-layer agents immediately
@@ -1213,35 +1243,33 @@ impl AgentOrchestrator {
             .routing
             .as_ref()
             .is_some_and(|r| r.probe_on_startup)
+            && let Some(ref kg_router) = self.kg_router
         {
-            if let Some(ref kg_router) = self.kg_router {
-                info!("running startup provider probe via KG action:: templates");
-                self.provider_health.probe_all(kg_router).await;
+            info!("running startup provider probe via KG action:: templates");
+            self.provider_health.probe_all(kg_router).await;
 
-                // Save probe results if directory configured
-                if let Some(ref dir) = self
+            // Save probe results if directory configured
+            if let Some(ref dir) = self
+                .config
+                .routing
+                .as_ref()
+                .and_then(|r| r.probe_results_dir.clone())
+                && let Err(e) = self.provider_health.save_results(dir).await
+            {
+                warn!(error = %e, "failed to save probe results");
+            }
+
+            // Send probe results to Quickwit for cost-aware routing
+            if let Some(ref sink) = self.quickwit_sink {
+                let project_id = self
                     .config
-                    .routing
-                    .as_ref()
-                    .and_then(|r| r.probe_results_dir.clone())
-                {
-                    if let Err(e) = self.provider_health.save_results(dir).await {
-                        warn!(error = %e, "failed to save probe results");
-                    }
-                }
-
-                // Send probe results to Quickwit for cost-aware routing
-                if let Some(ref sink) = self.quickwit_sink {
-                    let project_id = self
-                        .config
-                        .projects
-                        .first()
-                        .map(|p| p.id.clone())
-                        .unwrap_or_else(|| crate::dispatcher::LEGACY_PROJECT_ID.to_string());
-                    self.provider_health
-                        .send_to_quickwit(sink, &project_id)
-                        .await;
-                }
+                    .projects
+                    .first()
+                    .map(|p| p.id.clone())
+                    .unwrap_or_else(|| crate::dispatcher::LEGACY_PROJECT_ID.to_string());
+                self.provider_health
+                    .send_to_quickwit(sink, &project_id)
+                    .await;
             }
         }
 
@@ -1418,10 +1446,12 @@ impl AgentOrchestrator {
 
         let tick_stx = loop_tx.clone();
         let tick_interval_secs = tick_interval;
-        std::thread::spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_secs(tick_interval_secs));
-            if tick_stx.lock().unwrap().send(LoopEvent::Tick).is_err() {
-                break;
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(tick_interval_secs));
+                if tick_stx.lock().unwrap().send(LoopEvent::Tick).is_err() {
+                    break;
+                }
             }
         });
 
@@ -1531,10 +1561,10 @@ impl AgentOrchestrator {
 
         // Graceful shutdown of all agents
         self.persist_telemetry();
-        if let Some(tracker) = self.provider_budget_tracker.as_ref() {
-            if let Err(e) = tracker.persist() {
-                warn!(error = %e, "failed to persist provider budget snapshot during shutdown");
-            }
+        if let Some(tracker) = self.provider_budget_tracker.as_ref()
+            && let Err(e) = tracker.persist()
+        {
+            warn!(error = %e, "failed to persist provider budget snapshot during shutdown");
         }
         self.shutdown_all_agents().await;
         Ok(())
@@ -1737,19 +1767,17 @@ impl AgentOrchestrator {
                 .as_ref()
                 .or(self.config.quickwit.as_ref())
                 .cloned()
+                && cfg.enabled
             {
-                if cfg.enabled {
-                    out.push((project.id.clone(), cfg));
-                }
+                out.push((project.id.clone(), cfg));
             }
         }
 
-        if self.config.projects.is_empty() {
-            if let Some(cfg) = self.config.quickwit.as_ref().cloned() {
-                if cfg.enabled {
-                    out.push((crate::dispatcher::LEGACY_PROJECT_ID.to_string(), cfg));
-                }
-            }
+        if self.config.projects.is_empty()
+            && let Some(cfg) = self.config.quickwit.as_ref().cloned()
+            && cfg.enabled
+        {
+            out.push((crate::dispatcher::LEGACY_PROJECT_ID.to_string(), cfg));
         }
 
         out
@@ -1880,16 +1908,18 @@ impl AgentOrchestrator {
         let truncated: Vec<_> = learnings.into_iter().take(max_entries).collect();
         let ids: Vec<String> = truncated.iter().map(|l| l.id.clone()).collect();
 
-        let mut section = String::from("## Prior Lessons\n\nLessons learned from previous agent runs. Apply relevant insights:\n\n");
+        let mut section = String::from(
+            "## Prior Lessons\n\nLessons learned from previous agent runs. Apply relevant insights:\n\n",
+        );
         for l in &truncated {
             section.push_str(&format!(
                 "- [{}] {} (trust: {}, verified {}x)\n",
                 l.category, l.summary, l.trust_level, l.effective_count
             ));
-            if let Some(ref details) = l.details {
-                if let Some(first_line) = details.lines().next() {
-                    section.push_str(&format!("  > {}\n", first_line));
-                }
+            if let Some(ref details) = l.details
+                && let Some(first_line) = details.lines().next()
+            {
+                section.push_str(&format!("  > {}\n", first_line));
             }
         }
 
@@ -1925,10 +1955,10 @@ impl AgentOrchestrator {
             roots.push(dir.to_path_buf());
         }
 
-        if let Some(dir) = configured {
-            if !roots.iter().any(|r| r == dir) {
-                roots.push(dir.to_path_buf());
-            }
+        if let Some(dir) = configured
+            && !roots.iter().any(|r| r == dir)
+        {
+            roots.push(dir.to_path_buf());
         }
 
         if let Some(home) = home_dir {

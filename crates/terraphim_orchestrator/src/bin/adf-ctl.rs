@@ -4,7 +4,7 @@
 //! to the orchestrator webhook endpoint, or directly in local mode with
 //! `--local`. Requires SSH access to bigbox when not using local mode.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use hmac::{Hmac, Mac};
 use jiff::Timestamp;
@@ -254,10 +254,10 @@ fn parse_agent_names_from_toml(path: &Path) -> Result<Vec<String>> {
     let mut names = Vec::new();
     for line in content.lines() {
         let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("name = \"") {
-            if let Some(name) = rest.strip_suffix('"') {
-                names.push(name.to_string());
-            }
+        if let Some(rest) = trimmed.strip_prefix("name = \"")
+            && let Some(name) = rest.strip_suffix('"')
+        {
+            names.push(name.to_string());
         }
     }
     Ok(names)
@@ -305,10 +305,10 @@ fn resolve_secret(local: bool, explicit: Option<&str>, host: &str) -> Result<Str
     if let Some(s) = explicit {
         return Ok(s.to_string());
     }
-    if let Ok(s) = std::env::var("ADF_WEBHOOK_SECRET") {
-        if !s.is_empty() {
-            return Ok(s);
-        }
+    if let Ok(s) = std::env::var("ADF_WEBHOOK_SECRET")
+        && !s.is_empty()
+    {
+        return Ok(s);
     }
     if local {
         // Read secret from local config files
@@ -316,10 +316,10 @@ fn resolve_secret(local: bool, explicit: Option<&str>, host: &str) -> Result<Str
             let content = std::fs::read_to_string(&config_path)
                 .with_context(|| format!("Failed to read {}", config_path.display()))?;
             for line in content.lines() {
-                if let Some(rest) = line.trim().strip_prefix("secret = \"") {
-                    if let Some(secret) = rest.strip_suffix('"') {
-                        return Ok(secret.to_string());
-                    }
+                if let Some(rest) = line.trim().strip_prefix("secret = \"")
+                    && let Some(secret) = rest.strip_suffix('"')
+                {
+                    return Ok(secret.to_string());
                 }
             }
         }
@@ -389,22 +389,21 @@ const DEFAULT_SOCKET_PATH: &str = "/tmp/adf-ctl.sock";
 
 #[cfg(unix)]
 fn resolve_socket_path() -> Result<PathBuf> {
-    if let Ok(p) = std::env::var("ADF_DIRECT_SOCKET") {
-        if !p.is_empty() {
-            return Ok(PathBuf::from(p));
-        }
+    if let Ok(p) = std::env::var("ADF_DIRECT_SOCKET")
+        && !p.is_empty()
+    {
+        return Ok(PathBuf::from(p));
     }
-    if let Some(config_path) = discover_local_config() {
-        if let Some(path) = parse_socket_path_from_toml(&config_path) {
-            return Ok(path);
-        }
+    if let Some(config_path) = discover_local_config()
+        && let Some(path) = parse_socket_path_from_toml(&config_path)
+    {
+        return Ok(path);
     }
-    if let Ok(orch_path) = std::env::var("ADF_ORCHESTRATOR_TOML") {
-        if !orch_path.is_empty() {
-            if let Some(path) = parse_socket_path_from_toml(Path::new(&orch_path)) {
-                return Ok(path);
-            }
-        }
+    if let Ok(orch_path) = std::env::var("ADF_ORCHESTRATOR_TOML")
+        && !orch_path.is_empty()
+        && let Some(path) = parse_socket_path_from_toml(Path::new(&orch_path))
+    {
+        return Ok(path);
     }
     let orch_toml = Path::new("/opt/ai-dark-factory/orchestrator.toml");
     if let Some(path) = parse_socket_path_from_toml(orch_toml) {
@@ -1122,12 +1121,13 @@ fn validate_flow_context_atom(label: &str, value: &str) -> Result<()> {
 fn parse_context(context: &str) -> Result<std::collections::HashMap<String, String>> {
     let mut map = std::collections::HashMap::new();
     for token in context.split_whitespace() {
-        if let Some((key, value)) = token.split_once('=') {
-            if !key.is_empty() && !value.is_empty() {
-                validate_flow_context_atom("key", key)?;
-                validate_flow_context_atom("value", value)?;
-                map.insert(key.to_string(), value.to_string());
-            }
+        if let Some((key, value)) = token.split_once('=')
+            && !key.is_empty()
+            && !value.is_empty()
+        {
+            validate_flow_context_atom("key", key)?;
+            validate_flow_context_atom("value", value)?;
+            map.insert(key.to_string(), value.to_string());
         }
     }
     Ok(map)
@@ -1448,14 +1448,20 @@ mod tests {
 
     #[test]
     fn test_resolve_secret() {
-        std::env::remove_var("ADF_WEBHOOK_SECRET");
+        unsafe {
+            std::env::remove_var("ADF_WEBHOOK_SECRET");
+        }
         let result = resolve_secret(false, Some("mysecret"), "unused-host-in-unit-test");
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), "mysecret");
 
-        std::env::set_var("ADF_WEBHOOK_SECRET", "env-secret");
+        unsafe {
+            std::env::set_var("ADF_WEBHOOK_SECRET", "env-secret");
+        }
         let result = resolve_secret(false, None, "unused-host-in-unit-test");
-        std::env::remove_var("ADF_WEBHOOK_SECRET");
+        unsafe {
+            std::env::remove_var("ADF_WEBHOOK_SECRET");
+        }
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), "env-secret");
     }

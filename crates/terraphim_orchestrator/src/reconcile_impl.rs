@@ -18,8 +18,8 @@ use crate::dispatcher::DispatchTask;
 #[cfg(feature = "quickwit")]
 use crate::quickwit;
 use crate::{
-    agent_key, control_plane, error_signatures, parse_reset_time, project_control, provider_budget,
-    AgentOrchestrator, DEFAULT_RATE_LIMIT_BLOCK,
+    AgentOrchestrator, DEFAULT_RATE_LIMIT_BLOCK, agent_key, control_plane, error_signatures,
+    parse_reset_time, project_control, provider_budget,
 };
 
 impl AgentOrchestrator {
@@ -128,7 +128,7 @@ impl AgentOrchestrator {
                         );
 
                         // 1. Post structured summary to Gitea
-                        if let (Some(ref poster), Some(issue)) =
+                        if let (Some(poster), Some(issue)) =
                             (&self.output_poster, self.config.compound_review.gitea_issue)
                         {
                             let report = result.format_report();
@@ -188,30 +188,30 @@ impl AgentOrchestrator {
         }
 
         // 13. D-2: Re-probe providers if cached results are stale
-        if self.provider_health.is_stale() {
-            if let Some(ref kg_router) = self.kg_router {
-                self.provider_health.probe_all(kg_router).await;
-                if let Some(ref dir) = self
-                    .config
-                    .routing
-                    .as_ref()
-                    .and_then(|r| r.probe_results_dir.clone())
-                {
-                    let _ = self.provider_health.save_results(dir.as_path()).await;
-                }
+        if self.provider_health.is_stale()
+            && let Some(ref kg_router) = self.kg_router
+        {
+            self.provider_health.probe_all(kg_router).await;
+            if let Some(ref dir) = self
+                .config
+                .routing
+                .as_ref()
+                .and_then(|r| r.probe_results_dir.clone())
+            {
+                let _ = self.provider_health.save_results(dir.as_path()).await;
+            }
 
-                // Send probe results to Quickwit for cost-aware routing
-                if let Some(ref sink) = self.quickwit_sink {
-                    let project_id = self
-                        .config
-                        .projects
-                        .first()
-                        .map(|p| p.id.clone())
-                        .unwrap_or_else(|| crate::dispatcher::LEGACY_PROJECT_ID.to_string());
-                    self.provider_health
-                        .send_to_quickwit(sink, &project_id)
-                        .await;
-                }
+            // Send probe results to Quickwit for cost-aware routing
+            if let Some(ref sink) = self.quickwit_sink {
+                let project_id = self
+                    .config
+                    .projects
+                    .first()
+                    .map(|p| p.id.clone())
+                    .unwrap_or_else(|| crate::dispatcher::LEGACY_PROJECT_ID.to_string());
+                self.provider_health
+                    .send_to_quickwit(sink, &project_id)
+                    .await;
             }
         }
 
@@ -228,10 +228,10 @@ impl AgentOrchestrator {
         // memory via record_telemetry; persist here so hour/day counters
         // carry across restarts (cf. with_persistence at construction).
         // Skip when no tracker was configured.
-        if let Some(tracker) = self.provider_budget_tracker.as_ref() {
-            if let Err(e) = tracker.persist() {
-                warn!(error = %e, "failed to persist provider budget snapshot");
-            }
+        if let Some(tracker) = self.provider_budget_tracker.as_ref()
+            && let Err(e) = tracker.persist()
+        {
+            warn!(error = %e, "failed to persist provider budget snapshot");
         }
 
         // Archive stale learnings periodically
@@ -323,10 +323,9 @@ impl AgentOrchestrator {
         if self
             .tick_count
             .is_multiple_of(self.config.gate_reconcile_interval_ticks as u64)
+            && let Err(e) = self.reconcile_pr_gates().await
         {
-            if let Err(e) = self.reconcile_pr_gates().await {
-                warn!(error = %e, "reconcile_pr_gates failed");
-            }
+            warn!(error = %e, "reconcile_pr_gates failed");
         }
 
         // 18. ROC v1 Step F: poll open PRs for reviewer verdicts and enqueue
@@ -1011,12 +1010,11 @@ impl AgentOrchestrator {
 
             // Disarm worktree guard on success so it doesn't conflict with
             // the explicit cleanup below.
-            if status.success() {
-                if let Some(agent) = self.active_agents.get_mut(&key) {
-                    if let Some(guard) = agent.worktree_guard.take() {
-                        guard.keep();
-                    }
-                }
+            if status.success()
+                && let Some(agent) = self.active_agents.get_mut(&key)
+                && let Some(guard) = agent.worktree_guard.take()
+            {
+                guard.keep();
             }
 
             self.active_agents.remove(&key);
@@ -1045,10 +1043,10 @@ impl AgentOrchestrator {
                                 fallback_def.provider = Some(healthy_route.provider.clone());
                                 // Extract CLI tool from the action template so the retry uses
                                 // the correct CLI for the fallback provider (e.g. opencode for kimi).
-                                if let Some(ref action) = healthy_route.action {
-                                    if let Some(cli) = action.split_whitespace().next() {
-                                        fallback_def.cli_tool = cli.to_string();
-                                    }
+                                if let Some(ref action) = healthy_route.action
+                                    && let Some(cli) = action.split_whitespace().next()
+                                {
+                                    fallback_def.cli_tool = cli.to_string();
                                 }
                                 fallback_def.fallback_provider = None;
                                 fallback_def.fallback_model = None;

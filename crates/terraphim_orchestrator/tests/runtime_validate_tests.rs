@@ -5,8 +5,8 @@
 
 use std::path::PathBuf;
 
-use terraphim_orchestrator::error::OrchestratorError;
 use terraphim_orchestrator::AgentOrchestrator;
+use terraphim_orchestrator::error::OrchestratorError;
 
 fn fixture(name: &str) -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

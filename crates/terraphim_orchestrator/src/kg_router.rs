@@ -197,25 +197,25 @@ impl KgRouter {
         let raw = self.route_agent_raw(task_description);
 
         if let Some(ref d) = raw {
-            if let Some(default) = default_tier {
-                if d.matched_concept != default {
-                    if d.confidence > 0.7 {
-                        info!(
-                            concept = %d.matched_concept,
-                            confidence = d.confidence,
-                            default_tier = %default,
-                            "KG tier escalation allowed (confidence above threshold)"
-                        );
-                        return raw;
-                    }
+            if let Some(default) = default_tier
+                && d.matched_concept != default
+            {
+                if d.confidence > 0.7 {
                     info!(
                         concept = %d.matched_concept,
                         confidence = d.confidence,
                         default_tier = %default,
-                        "KG tier overridden by default_tier (confidence below threshold)"
+                        "KG tier escalation allowed (confidence above threshold)"
                     );
-                    return self.decision_for_concept(default);
+                    return raw;
                 }
+                info!(
+                    concept = %d.matched_concept,
+                    confidence = d.confidence,
+                    default_tier = %default,
+                    "KG tier overridden by default_tier (confidence below threshold)"
+                );
+                return self.decision_for_concept(default);
             }
             return raw;
         }

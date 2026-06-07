@@ -525,10 +525,10 @@ impl WorktreeManager {
 
             if path.is_dir() {
                 // Verify this is actually a git worktree by checking for .git file or directory
-                if path.join(".git").exists() {
-                    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                        worktrees.push(name.to_string());
-                    }
+                if path.join(".git").exists()
+                    && let Some(name) = path.file_name().and_then(|n| n.to_str())
+                {
+                    worktrees.push(name.to_string());
                 }
             }
         }
@@ -1011,7 +1011,9 @@ mod tests {
         // Clear GIT_INDEX_FILE so git commands use their own index.
         // During pre-commit hooks, git sets this to a lock file which
         // causes git operations in test temp repos to fail.
-        std::env::remove_var("GIT_INDEX_FILE");
+        unsafe {
+            std::env::remove_var("GIT_INDEX_FILE");
+        }
 
         let temp_dir = TempDir::new().expect("failed to create temp dir");
         let repo_path = temp_dir.path().to_path_buf();
@@ -1406,7 +1408,7 @@ mod tests {
     // Direct FFI to `getuid(2)` so we do not pull `nix` or `libc`
     // crates just for one test. Linux only.
     #[cfg(target_os = "linux")]
-    extern "C" {
+    unsafe extern "C" {
         #[link_name = "getuid"]
         fn libc_getuid() -> u32;
     }
@@ -1438,7 +1440,9 @@ pub mod test_support {
     /// commit. Returns the `TempDir` (caller owns the lifetime) and
     /// the repo path.
     pub fn setup_git_repo() -> (TempDir, PathBuf) {
-        std::env::remove_var("GIT_INDEX_FILE");
+        unsafe {
+            std::env::remove_var("GIT_INDEX_FILE");
+        }
 
         let temp_dir = TempDir::new().expect("failed to create temp dir");
         let repo_path = temp_dir.path().to_path_buf();

@@ -10,8 +10,8 @@ use crate::dispatcher::DispatchTask;
 #[cfg(feature = "quickwit")]
 use crate::quickwit;
 use crate::{
-    config, dispatcher, post_merge_gate, pr_gate, pr_poller, pr_review, truncate_for_issue,
-    AgentOrchestrator, OrchestratorError,
+    AgentOrchestrator, OrchestratorError, config, dispatcher, post_merge_gate, pr_gate, pr_poller,
+    pr_review, truncate_for_issue,
 };
 
 impl AgentOrchestrator {
@@ -179,28 +179,28 @@ impl AgentOrchestrator {
                     outcome,
                     pr_poller::EvaluationOutcome::Merge { .. }
                         | pr_poller::EvaluationOutcome::HumanReviewNeeded { .. }
+                        | pr_poller::EvaluationOutcome::Remediate { .. }
                 );
-                if has_verdict {
-                    if let Some(rc) = pr_poller::latest_reviewer_comment(&comments) {
-                        if let Ok(v) = pr_review::parse_verdict(&rc.body, rc.id) {
-                            let verdict_str = match &outcome {
-                                pr_poller::EvaluationOutcome::Merge { .. } => "GO",
-                                _ if v.p0_count > 0 => "NO-GO",
-                                _ => "CONDITIONAL",
-                            };
-                            let event = quickwit::OrchestratorEvent::PrReviewed {
-                                pr_number: pr.number,
-                                project: project_id.to_string(),
-                                head_sha: pr.head_sha.clone(),
-                                reviewer_login: rc.user_login.clone(),
-                                confidence: v.confidence,
-                                p0_count: v.p0_count,
-                                p1_count: v.p1_count,
-                                verdict: verdict_str.to_string(),
-                            };
-                            let _ = sink.emit_event(project_id, event).await;
-                        }
-                    }
+                if has_verdict
+                    && let Some(rc) = pr_poller::latest_reviewer_comment(&comments)
+                    && let Ok(v) = pr_review::parse_verdict(&rc.body, rc.id)
+                {
+                    let verdict_str = match &outcome {
+                        pr_poller::EvaluationOutcome::Merge { .. } => "GO",
+                        _ if v.p0_count > 0 => "NO-GO",
+                        _ => "CONDITIONAL",
+                    };
+                    let event = quickwit::OrchestratorEvent::PrReviewed {
+                        pr_number: pr.number,
+                        project: project_id.to_string(),
+                        head_sha: pr.head_sha.clone(),
+                        reviewer_login: rc.user_login.clone(),
+                        confidence: v.confidence,
+                        p0_count: v.p0_count,
+                        p1_count: v.p1_count,
+                        verdict: verdict_str.to_string(),
+                    };
+                    let _ = sink.emit_event(project_id, event).await;
                 }
             }
 
@@ -238,6 +238,23 @@ impl AgentOrchestrator {
                         "PR requires human review"
                     );
                 }
+                pr_poller::EvaluationOutcome::Remediate {
+                    head_sha,
+                    reason,
+                    verdict_excerpt,
+                    confidence,
+                } => {
+                    self.handle_remediation(
+                        project_id,
+                        pr.number,
+                        &head_sha,
+                        &reason,
+                        &verdict_excerpt,
+                        confidence,
+                        criteria,
+                    )
+                    .await;
+                }
                 pr_poller::EvaluationOutcome::NoReviewerComment => {
                     tracing::debug!(
                         project = %project_id,
@@ -253,6 +270,196 @@ impl AgentOrchestrator {
                         "reviewer comment failed to parse; skipping"
                     );
                 }
+            }
+        }
+    }
+
+    /// Handle a [`pr_poller::EvaluationOutcome::Remediate`] (Gitea
+    /// terraphim-ai#2264): a below-threshold-confidence, no-P0, otherwise-clean
+    /// CONDITIONAL verdict eligible for a bounded autonomous remediation loop.
+    ///
+    /// The loop is reused-mention based: on a "go" decision this posts an
+    /// `@adf:pr-remediation` trigger comment carrying the verbatim reviewer
+    /// findings via [`crate::OutputPoster::post_raw_for_project`]. The existing
+    /// mention poller resolves the repo-local `pr-remediation` agent and spawns
+    /// it; the fix-agent commits to the SAME PR branch, which moves the head
+    /// SHA and re-triggers the verdict checks on the next tick.
+    ///
+    /// Guards (in order, all in-memory, reset on restart):
+    /// 1. Per-`(project, pr, head_sha)` idempotency: one dispatch per revision.
+    /// 2. Confidence-not-improving: if the fresh below-threshold confidence is
+    ///    `<=` the last recorded one, escalate instead of spending an attempt.
+    /// 3. Attempt budget: once `attempts >= max_remediation_attempts`,
+    ///    escalate.
+    ///
+    /// On any escalation path the behaviour falls back to today's
+    /// `HumanReviewNeeded` logging plus a one-shot, mention-free escalation
+    /// comment (so it never re-triggers the loop).
+    #[allow(clippy::too_many_arguments)]
+    async fn handle_remediation(
+        &mut self,
+        project_id: &str,
+        pr_number: u64,
+        head_sha: &str,
+        reason: &str,
+        verdict_excerpt: &str,
+        confidence: u8,
+        criteria: &pr_review::AutoMergeCriteria,
+    ) {
+        // 1. Idempotency: one dispatch per head SHA. The fix-agent is either
+        // still working on this SHA or has not pushed yet.
+        if self
+            .remediation_dispatched
+            .contains(project_id, pr_number, head_sha)
+        {
+            tracing::trace!(
+                project = %project_id,
+                pr = pr_number,
+                head = %head_sha,
+                "remediation already dispatched for this revision; skipping"
+            );
+            return;
+        }
+
+        // 2. Confidence-not-improving guard (checked BEFORE bumping the
+        // counter). This is the primary thrash defence and bounds the loop
+        // even when the in-memory counter has been reset by a restart.
+        if let Some(prev) = self
+            .remediation_attempts
+            .last_confidence(project_id, pr_number)
+            && confidence <= prev
+        {
+            self.escalate_review(
+                project_id,
+                pr_number,
+                head_sha,
+                &format!(
+                    "remediation confidence not improving ({confidence}/5 <= {prev}/5); \
+                         escalating to human review"
+                ),
+            )
+            .await;
+            return;
+        }
+
+        // 3. Attempt budget across head SHAs.
+        let attempt = self.remediation_attempts.count(project_id, pr_number);
+        if attempt >= criteria.max_remediation_attempts {
+            self.escalate_review(
+                project_id,
+                pr_number,
+                head_sha,
+                &format!(
+                    "remediation budget exhausted ({attempt}/{}); escalating to human review",
+                    criteria.max_remediation_attempts
+                ),
+            )
+            .await;
+            return;
+        }
+
+        // 4. Commit to dispatching this SHA: record idempotency + bump counter.
+        self.remediation_dispatched
+            .record_if_new(project_id, pr_number, head_sha);
+        self.remediation_attempts
+            .record(project_id, pr_number, confidence);
+
+        // 5. Post the @adf:pr-remediation trigger comment carrying the verbatim
+        // reviewer findings. The mention poller picks it up on the next tick.
+        let body = format!(
+            "Auto-merge blocked: {reason}.\n\n\
+             ## Reviewer findings (verbatim)\n\n{verdict_excerpt}\n\n\
+             @adf:pr-remediation address the findings above on this PR branch \
+             (attempt {n}/{max}). Do not open a new PR and do not merge.",
+            n = attempt + 1,
+            max = criteria.max_remediation_attempts,
+        );
+        match &self.output_poster {
+            Some(poster) => {
+                if let Err(e) = poster
+                    .post_raw_for_project(project_id, pr_number, &body)
+                    .await
+                {
+                    warn!(
+                        project = %project_id,
+                        pr = pr_number,
+                        head = %head_sha,
+                        error = %e,
+                        "failed to post remediation trigger comment"
+                    );
+                } else {
+                    info!(
+                        project = %project_id,
+                        pr = pr_number,
+                        head = %head_sha,
+                        attempt = attempt + 1,
+                        max = criteria.max_remediation_attempts,
+                        confidence,
+                        "dispatched PR remediation via @adf:pr-remediation"
+                    );
+                }
+            }
+            None => {
+                warn!(
+                    project = %project_id,
+                    pr = pr_number,
+                    "no OutputPoster configured; cannot dispatch remediation"
+                );
+            }
+        }
+    }
+
+    /// Escalate a PR to human review (Gitea terraphim-ai#2264): reproduce
+    /// today's `HumanReviewNeeded` log and post a one-shot, mention-free
+    /// escalation comment. The comment is TTL-deduped so repeated ticks on the
+    /// same `(project, pr, head_sha)` do not spam the PR, and carries NO
+    /// `@adf:` mention so it never re-triggers the remediation loop.
+    async fn escalate_review(
+        &mut self,
+        project_id: &str,
+        pr_number: u64,
+        head_sha: &str,
+        reason: &str,
+    ) {
+        tracing::info!(
+            project = %project_id,
+            pr = pr_number,
+            head = %head_sha,
+            reason = %reason,
+            "PR requires human review (remediation escalation)"
+        );
+
+        if self
+            .remediation_escalated
+            .is_recent(project_id, pr_number, head_sha)
+        {
+            tracing::debug!(
+                project = %project_id,
+                pr = pr_number,
+                head = %head_sha,
+                "remediation escalation comment already posted for this revision; skipping"
+            );
+            return;
+        }
+
+        let body = format!(
+            "Autonomous remediation stopped: {reason}.\n\n\
+             A human needs to review this PR. (Posted by the ADF remediation loop; \
+             no further automated fixes will be attempted on this revision.)"
+        );
+        if let Some(poster) = &self.output_poster {
+            self.remediation_escalated
+                .record(project_id, pr_number, head_sha);
+            if let Err(e) = poster
+                .post_raw_for_project(project_id, pr_number, &body)
+                .await
+            {
+                warn!(
+                    project = %project_id,
+                    pr = pr_number,
+                    error = %e,
+                    "failed to post remediation escalation comment"
+                );
             }
         }
     }

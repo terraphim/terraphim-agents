@@ -3,10 +3,10 @@ use std::path::PathBuf;
 
 use chrono::Utc;
 use tokio::process::Command;
-use tokio::time::{timeout, Duration};
+use tokio::time::{Duration, timeout};
 
 use super::config::{
-    FailStrategy, FlowDefinition, FlowStepDef, MatrixParams, StepKind, MAX_MATRIX_PARAMS,
+    FailStrategy, FlowDefinition, FlowStepDef, MAX_MATRIX_PARAMS, MatrixParams, StepKind,
 };
 use super::envelope::{MatrixResult, StepEnvelope};
 use super::state::{FlowRunState, FlowRunStatus};
