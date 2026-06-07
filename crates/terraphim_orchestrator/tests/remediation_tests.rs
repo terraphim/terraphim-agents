@@ -38,7 +38,7 @@ use axum::{Json, Router};
 use serde_json::{Value, json};
 
 use terraphim_orchestrator::config::GiteaOutputConfig;
-use terraphim_orchestrator::config::{AgentDefinition, AgentLayer};
+use terraphim_orchestrator::config::{AgentDefinition, AgentLayer, AutoMergeConfig};
 use terraphim_orchestrator::pr_poller::{
     GiteaPrTracker, PrComment, is_pr_reviewer_comment, latest_reviewer_comment,
 };
@@ -133,6 +133,19 @@ impl ServerState {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Fleet-wide count of comments across ALL PRs whose body contains
+    /// `needle` (used by the per-tick cap test, Gitea terraphim-ai#2285).
+    fn total_comments_containing(&self, needle: &str) -> usize {
+        self.inner
+            .lock()
+            .unwrap()
+            .comments
+            .values()
+            .flat_map(|v| v.iter())
+            .filter(|c| c.body.contains(needle))
+            .count()
     }
 
     fn all_comments(&self, number: u64) -> Vec<PrComment> {
@@ -371,6 +384,15 @@ fn config_for(base_url: &str) -> OrchestratorConfig {
     config_for_with_agents(base_url, vec![pr_remediation_agent()])
 }
 
+/// `config_for` plus an explicit `[auto_merge]` block (Gitea
+/// terraphim-ai#2285), carrying the per-tick cap, attempt budget and
+/// min-confidence knobs.
+fn config_for_with_auto_merge(base_url: &str, auto_merge: AutoMergeConfig) -> OrchestratorConfig {
+    let mut cfg = config_for(base_url);
+    cfg.auto_merge = Some(auto_merge);
+    cfg
+}
+
 fn config_for_with_agents(base_url: &str, agents: Vec<AgentDefinition>) -> OrchestratorConfig {
     let working_dir = tempfile::tempdir().unwrap().keep();
     let worktree_root = working_dir.join(".worktrees");
@@ -469,12 +491,28 @@ async fn poll(orch: &mut AgentOrchestrator, tracker: &GiteaPrTracker) {
         .await;
 }
 
+/// One poll tick using a caller-supplied criteria (e.g. a config-driven one
+/// with `max_remediation_attempts = 0`). Mirrors how production builds the
+/// criteria from the `[auto_merge]` block (Gitea terraphim-ai#2285).
+async fn poll_with_criteria(
+    orch: &mut AgentOrchestrator,
+    tracker: &GiteaPrTracker,
+    criteria: &AutoMergeCriteria,
+) {
+    orch.poll_pending_reviews_for_project(PROJECT, tracker, criteria, &[])
+        .await;
+}
+
 /// One poll tick that first clears the 60s PR-poll rate-limiter so the SAME PR
 /// can be re-polled within a test without sleeping. The dedupe set and attempt
 /// counter (the units under test) persist across these ticks because the same
 /// orchestrator instance is reused.
 async fn next_tick(orch: &mut AgentOrchestrator, tracker: &GiteaPrTracker) {
     orch.reset_pr_poll_rate_limiter_for_test();
+    // Mirror the production per-tick reset (Gitea terraphim-ai#2285): the
+    // fleet-wide remediation cap counter is reset at the top of each
+    // poll_pending_reviews; the direct-inner-call test path resets it here.
+    orch.reset_remediation_tick_counter_for_test();
     poll(orch, tracker).await;
 }
 
@@ -947,5 +985,136 @@ async fn agent_present_yields_one_remediation() {
         triggers.len(),
         1,
         "agent present must yield exactly one trigger comment"
+    );
+}
+
+// -------------------------------------------------------------------------
+// Gitea terraphim-ai#2285: fleet-wide per-tick dispatch cap (Step 4).
+// -------------------------------------------------------------------------
+
+/// A backlog of K=6 below-threshold PRs must NOT all dispatch in a single
+/// tick: at most `max_dispatches_per_tick` (here 2) trigger comments are
+/// posted fleet-wide per tick, with the remainder draining over subsequent
+/// ticks. This is the cold-start stampede guard.
+#[tokio::test]
+async fn backlog_is_capped_per_tick() {
+    let st = ServerState::default();
+    // Each PR has a distinct head SHA so per-SHA idempotency never blocks a
+    // first dispatch; the only limiter under test is the per-tick cap.
+    let prs: [(u64, &str); 6] = [
+        (30, "aaa30000"),
+        (31, "bbb31000"),
+        (32, "ccc32000"),
+        (33, "ddd33000"),
+        (34, "eee34000"),
+        (35, "fff35000"),
+    ];
+    for (n, sha) in prs {
+        st.add_pr(
+            n,
+            PrRow {
+                author: "claude-code".into(),
+                head_sha: sha.into(),
+                base_ref: "main".into(),
+                diff_loc: 42,
+                title: format!("pr {n}"),
+            },
+        );
+        st.add_comment(
+            n,
+            PR_REVIEWER,
+            &verdict_body(3, 1, sha),
+            "2026-01-02T00:00:00Z",
+        );
+    }
+    let base = start_server(st.clone()).await;
+    let tracker = gitea_tracker(&base);
+
+    let cfg = config_for_with_auto_merge(
+        &base,
+        AutoMergeConfig {
+            max_remediation_attempts: 3,
+            max_dispatches_per_tick: 2,
+            min_confidence: 5,
+        },
+    );
+    let mut orch = AgentOrchestrator::new(cfg).unwrap();
+
+    // Tick 1: exactly 2 of the 6 dispatch.
+    poll(&mut orch, &tracker).await;
+    assert_eq!(
+        st.total_comments_containing(TRIGGER),
+        2,
+        "tick 1 must dispatch exactly the per-tick cap (2), not the whole backlog"
+    );
+
+    // Tick 2: the next 2 drip through (4 total). The cap is per-tick, not a
+    // global ceiling.
+    next_tick(&mut orch, &tracker).await;
+    assert_eq!(
+        st.total_comments_containing(TRIGGER),
+        4,
+        "tick 2 must dispatch the next 2 (drip continues)"
+    );
+
+    // Tick 3: the last 2 drip through (6 total).
+    next_tick(&mut orch, &tracker).await;
+    assert_eq!(
+        st.total_comments_containing(TRIGGER),
+        6,
+        "tick 3 drains the remaining backlog"
+    );
+}
+
+/// The `max_remediation_attempts = 0` kill-switch disables the loop: a
+/// CONDITIONAL PR yields ZERO trigger comments and exactly one escalation
+/// comment, reproducing pre-#2264 escalate-only behaviour.
+#[tokio::test]
+async fn max_attempts_zero_disables_loop() {
+    let st = ServerState::default();
+    let head = "0d15ab1ed000";
+    st.add_pr(
+        36,
+        PrRow {
+            author: "claude-code".into(),
+            head_sha: head.into(),
+            base_ref: "main".into(),
+            diff_loc: 42,
+            title: "kill-switch".into(),
+        },
+    );
+    st.add_comment(
+        36,
+        PR_REVIEWER,
+        &verdict_body(3, 1, head),
+        "2026-01-02T00:00:00Z",
+    );
+    let base = start_server(st.clone()).await;
+    let tracker = gitea_tracker(&base);
+
+    // Kill-switch via config; the criteria passed to the inner poll reflects it
+    // (production builds the criteria from the same [auto_merge] block).
+    let cfg = config_for_with_auto_merge(
+        &base,
+        AutoMergeConfig {
+            max_remediation_attempts: 0,
+            max_dispatches_per_tick: 2,
+            min_confidence: 5,
+        },
+    );
+    let criteria = AutoMergeCriteria::from(cfg.auto_merge.as_ref().unwrap());
+    let mut orch = AgentOrchestrator::new(cfg).unwrap();
+
+    poll_with_criteria(&mut orch, &tracker, &criteria).await;
+
+    assert_eq!(
+        st.comments_containing(36, TRIGGER).len(),
+        0,
+        "max_remediation_attempts = 0 must dispatch zero triggers"
+    );
+    assert_eq!(
+        st.comments_containing(36, ESCALATION).len(),
+        1,
+        "the kill-switch escalates on the first tick (pre-#2264 behaviour)"
     );
 }

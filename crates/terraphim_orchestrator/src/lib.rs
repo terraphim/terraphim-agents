@@ -359,6 +359,12 @@ pub struct AgentOrchestrator {
     /// repeated ticks on an exhausted/not-improving PR do not spam the PR
     /// (Gitea terraphim-ai#2264).
     remediation_escalated: pr_poller::AutoMergeFailureDedupe,
+    /// Fleet-wide count of `@adf:pr-remediation` dispatches in the CURRENT
+    /// `poll_pending_reviews` tick (Gitea terraphim-ai#2285). Reset to 0 at the
+    /// top of each poll and bounds the cold-start stampede to
+    /// `auto_merge.max_dispatches_per_tick` dispatches per tick. NOT persisted
+    /// (a plain per-tick counter); mirrors `MentionCursor.dispatches_this_tick`.
+    remediation_dispatched_this_tick: u32,
     /// Shared learning store. `None` when `learning.enabled = false` or
     /// when initialisation failed (graceful degradation).
     learning_store: Option<learning::SharedLearningStore>,
@@ -1011,6 +1017,7 @@ impl AgentOrchestrator {
             remediation_escalated: pr_poller::AutoMergeFailureDedupe::new(
                 std::time::Duration::from_secs(86400),
             ),
+            remediation_dispatched_this_tick: 0,
             learning_store: None,
             learning_config,
             injected_learning_ids: HashMap::new(),
@@ -1225,6 +1232,15 @@ impl AgentOrchestrator {
     pub fn reset_pr_poll_rate_limiter_for_test(&mut self) {
         self.pr_poll_rate_limiter =
             pr_poller::PrPollRateLimiter::new(pr_poller::PR_POLL_MIN_INTERVAL);
+    }
+
+    /// Reset the fleet-wide per-tick remediation dispatch counter (Gitea
+    /// terraphim-ai#2285). Production resets this at the top of
+    /// `poll_pending_reviews`; tests that drive `poll_pending_reviews_for_project`
+    /// directly call this between simulated ticks to mirror that reset.
+    #[doc(hidden)]
+    pub fn reset_remediation_tick_counter_for_test(&mut self) {
+        self.remediation_dispatched_this_tick = 0;
     }
 
     /// Run the orchestrator (blocks until shutdown signal).
