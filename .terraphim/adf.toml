@@ -121,9 +121,12 @@ skill_chain = [
     "disciplined-verification",
 ]
 capabilities = ["remediation", "rust-development"]
-# Event-only: dispatched solely by the @adf:pr-remediation mention; never on a
-# cron schedule and never as a mention-eligible interactive agent.
-event_only = true
+# Mention-dispatchable: the remediation loop dispatches it by posting an
+# @adf:pr-remediation mention, so it MUST be mention-dispatchable (event_only
+# false). It has no `schedule`, so it never runs on cron; it only runs when the
+# loop mentions it. (event_only=true would make the mention dispatcher reject
+# it -- the bug that stopped the loop ever executing. Refs terraphim/terraphim-ai#2275)
+event_only = false
 task = """Remediate the structured pr-review findings on the CURRENT PR. Do NOT
 open a new PR. Do NOT merge.
 
