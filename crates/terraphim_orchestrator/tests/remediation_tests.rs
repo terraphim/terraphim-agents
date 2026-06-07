@@ -30,7 +30,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
@@ -393,7 +393,54 @@ fn config_for_with_auto_merge(base_url: &str, auto_merge: AutoMergeConfig) -> Or
     cfg
 }
 
+/// Point the process-wide `DeviceStorage` at an isolated, sqlite-backed
+/// settings file in a per-run temp dir (Gitea terraphim-ai#2285). Run exactly
+/// once for the whole test binary BEFORE any `DeviceStorage::instance()` call
+/// (every remediation dispatch persists state, so all configs trigger this).
+/// This gives the persistence helpers a real `sqlite` op (memory-only exposes
+/// none) WITHOUT touching the developer's real `~/.terraphim` database. No
+/// mocks: a real OpenDAL SQLite backend over a real temp file.
+fn init_isolated_sqlite_storage() {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        let dir = tempfile::Builder::new()
+            .prefix("adf-remediation-test-")
+            .tempdir()
+            .unwrap()
+            // Leak the temp dir for the lifetime of the process so the sqlite
+            // file outlives every test (the binary cleans it up on exit).
+            .keep();
+        let sqlite_dir = dir.join("sqlite");
+        std::fs::create_dir_all(&sqlite_dir).unwrap();
+        let db = sqlite_dir.join("terraphim.db");
+        let settings = format!(
+            "server_hostname = \"127.0.0.1:8000\"\n\
+             api_endpoint = \"http://localhost:8000/api\"\n\
+             initialized = \"true\"\n\
+             default_data_path = \"{data}\"\n\n\
+             [profiles.sqlite]\n\
+             type = \"sqlite\"\n\
+             datadir = \"{sqlite}\"\n\
+             connection_string = \"{db}\"\n\
+             table = \"terraphim_kv\"\n",
+            data = dir.display(),
+            sqlite = sqlite_dir.display(),
+            db = db.display(),
+        );
+        // TERRAPHIM_SETTINGS_PATH must point at the DIRECTORY that holds
+        // settings.toml (the loader joins "settings.toml" itself).
+        let settings_path = dir.join("settings.toml");
+        std::fs::write(&settings_path, settings).unwrap();
+        // SAFETY: set before any DeviceStorage::instance() in this binary; the
+        // Once guarantees a single writer and no concurrent reader yet.
+        unsafe {
+            std::env::set_var("TERRAPHIM_SETTINGS_PATH", &dir);
+        }
+    });
+}
+
 fn config_for_with_agents(base_url: &str, agents: Vec<AgentDefinition>) -> OrchestratorConfig {
+    init_isolated_sqlite_storage();
     let working_dir = tempfile::tempdir().unwrap().keep();
     let worktree_root = working_dir.join(".worktrees");
     OrchestratorConfig {
@@ -500,6 +547,14 @@ async fn poll_with_criteria(
     criteria: &AutoMergeCriteria,
 ) {
     orch.poll_pending_reviews_for_project(PROJECT, tracker, criteria, &[])
+        .await;
+}
+
+/// One poll tick against an explicit project id (Gitea terraphim-ai#2285
+/// restart test, which uses a unique project key to isolate its persisted
+/// state from other tests sharing the same sqlite backend).
+async fn poll_project(orch: &mut AgentOrchestrator, project: &str, tracker: &GiteaPrTracker) {
+    orch.poll_pending_reviews_for_project(project, tracker, &AutoMergeCriteria::default(), &[])
         .await;
 }
 
@@ -1116,5 +1171,96 @@ async fn max_attempts_zero_disables_loop() {
         st.comments_containing(36, ESCALATION).len(),
         1,
         "the kill-switch escalates on the first tick (pre-#2264 behaviour)"
+    );
+}
+
+// -------------------------------------------------------------------------
+// Gitea terraphim-ai#2285: SQLite-persisted dispatch + attempt state (Step 5).
+// -------------------------------------------------------------------------
+
+/// Legacy project id used by the orchestrator in single-project mode
+/// (`dispatcher::LEGACY_PROJECT_ID`). The restart test drives the poller with
+/// this id so its persisted-state key (`adf/remediation_state/__global__`)
+/// does NOT collide with the other tests that poll project "alpha".
+const LEGACY_PROJECT: &str = "__global__";
+
+/// A restart must NOT re-dispatch an already-attempted `(project, pr, sha)`.
+/// Tick 1 on orchestrator A dispatches one trigger and persists the state to
+/// SQLite. A fresh orchestrator B (same persistence) loads that state at
+/// startup; re-polling the SAME head SHA dispatches NOTHING. Moving the head
+/// SHA forward + raising confidence then dispatches exactly ONE new trigger,
+/// proving the loaded attempt count was not reset to zero.
+#[tokio::test]
+async fn restart_does_not_redispatch_attempted_revision() {
+    let st = ServerState::default();
+    let head1 = "7e57a47000011a";
+    st.add_pr(
+        40,
+        PrRow {
+            author: "claude-code".into(),
+            head_sha: head1.into(),
+            base_ref: "main".into(),
+            diff_loc: 42,
+            title: "restart".into(),
+        },
+    );
+    st.add_comment(
+        40,
+        PR_REVIEWER,
+        &verdict_body(2, 1, head1),
+        "2026-01-02T00:00:00Z",
+    );
+    let base = start_server(st.clone()).await;
+    let tracker = gitea_tracker(&base);
+
+    // Orchestrator A: tick 1 dispatches one trigger and persists state.
+    let mut orch_a = AgentOrchestrator::new(config_for(&base)).unwrap();
+    poll_project(&mut orch_a, LEGACY_PROJECT, &tracker).await;
+    assert_eq!(
+        st.comments_containing(40, TRIGGER).len(),
+        1,
+        "tick 1 must dispatch exactly one trigger"
+    );
+    drop(orch_a);
+
+    // Orchestrator B: fresh process state, same persistence backend. Load the
+    // persisted remediation state at startup, then re-poll the SAME head SHA.
+    let mut orch_b = AgentOrchestrator::new(config_for(&base)).unwrap();
+    orch_b.load_remediation_state_for_test().await;
+    poll_project(&mut orch_b, LEGACY_PROJECT, &tracker).await;
+    assert_eq!(
+        st.comments_containing(40, TRIGGER).len(),
+        1,
+        "a restart must NOT re-dispatch the already-attempted (pr, sha) revision"
+    );
+    // The attempt count was loaded (1), not reset to 0.
+    assert_eq!(
+        orch_b.remediation_attempts().count(LEGACY_PROJECT, 40),
+        1,
+        "the loaded attempt count must survive the restart"
+    );
+
+    // Move the head SHA forward + raise confidence (still below min): exactly
+    // one NEW trigger dispatches (attempt 2, not a reset to attempt 1).
+    let head2 = "7e57a47000022b";
+    st.set_pr_head(40, head2);
+    st.add_comment(
+        40,
+        PR_REVIEWER,
+        &verdict_body(3, 1, head2),
+        "2026-02-02T00:00:00Z",
+    );
+    orch_b.reset_pr_poll_rate_limiter_for_test();
+    orch_b.reset_remediation_tick_counter_for_test();
+    poll_project(&mut orch_b, LEGACY_PROJECT, &tracker).await;
+    assert_eq!(
+        st.comments_containing(40, TRIGGER).len(),
+        2,
+        "a new head SHA with rising confidence dispatches exactly one new trigger"
+    );
+    assert_eq!(
+        orch_b.remediation_attempts().count(LEGACY_PROJECT, 40),
+        2,
+        "the attempt count accumulated across the restart (1 -> 2)"
     );
 }

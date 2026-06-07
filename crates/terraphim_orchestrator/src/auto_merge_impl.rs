@@ -414,6 +414,10 @@ impl AgentOrchestrator {
         // Bump the fleet-wide per-tick cap counter on COMMIT-to-dispatch
         // (Gitea terraphim-ai#2285), so only real dispatches consume the budget.
         self.remediation_dispatched_this_tick += 1;
+        // Persist the updated dispatch + attempt state for this project so a
+        // restart does NOT re-dispatch this `(pr, head_sha)` (Gitea
+        // terraphim-ai#2285). Save-then-act matches the MentionCursor ordering.
+        self.save_remediation_state(project_id).await;
 
         // 5. Post the @adf:pr-remediation trigger comment carrying the verbatim
         // reviewer findings. The mention poller picks it up on the next tick.
