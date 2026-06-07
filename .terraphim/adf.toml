@@ -109,7 +109,10 @@ never use the `timeout` command; one PR per run.
 [[agents]]
 name = "pr-remediation"
 layer = "Core"
-cli_tool = "claude"
+cli_tool = "/home/alex/.local/bin/pi-rust"
+model = "zai-coding-plan/glm-5.1"
+fallback_provider = "/home/alex/.bun/bin/opencode"
+fallback_model = "kimi-for-coding/k2p6"
 persona = "ferrox"
 skill_chain = [
     "disciplined-research",
