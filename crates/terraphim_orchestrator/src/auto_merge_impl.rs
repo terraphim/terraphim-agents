@@ -310,6 +310,22 @@ impl AgentOrchestrator {
         confidence: u8,
         criteria: &pr_review::AutoMergeCriteria,
     ) {
+        // GATE 1 (Gitea terraphim-ai#2285): cross-project scoping. Only
+        // dispatch remediation for a `(project)` that actually has a
+        // `pr-remediation` agent resolvable via the SAME resolver the mention
+        // poller uses. This is the check that contained the #2264 blast radius
+        // (non-agent projects produced no resolvable spawn). No I/O, O(agents).
+        if crate::mention::resolve_mention(None, project_id, "pr-remediation", &self.config.agents)
+            .is_none()
+        {
+            tracing::debug!(
+                project = %project_id,
+                pr = pr_number,
+                "no pr-remediation agent resolves for this project; skipping remediation"
+            );
+            return;
+        }
+
         // 1. Idempotency: one dispatch per head SHA. The fix-agent is either
         // still working on this SHA or has not pushed yet.
         if self

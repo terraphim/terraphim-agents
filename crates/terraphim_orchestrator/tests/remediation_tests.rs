@@ -38,6 +38,7 @@ use axum::{Json, Router};
 use serde_json::{Value, json};
 
 use terraphim_orchestrator::config::GiteaOutputConfig;
+use terraphim_orchestrator::config::{AgentDefinition, AgentLayer};
 use terraphim_orchestrator::pr_poller::{
     GiteaPrTracker, PrComment, is_pr_reviewer_comment, latest_reviewer_comment,
 };
@@ -327,7 +328,50 @@ fn verdict_body(conf: u8, p1: usize, head: &str) -> String {
     s
 }
 
+/// A minimal enabled `pr-remediation` AgentDefinition so the Gitea
+/// terraphim-ai#2285 scoping gate (`resolve_mention`) resolves. In the
+/// legacy-mode `config_for` the `project` field is ignored by the resolver
+/// (it matches on name only); in multi-project tests it is set explicitly.
+fn pr_remediation_agent() -> AgentDefinition {
+    AgentDefinition {
+        extra_projects: Vec::new(),
+        name: "pr-remediation".to_string(),
+        layer: AgentLayer::Core,
+        cli_tool: "echo".to_string(),
+        task: "fix the findings".to_string(),
+        schedule: None,
+        model: None,
+        default_tier: None,
+        capabilities: vec![],
+        max_memory_bytes: None,
+        budget_monthly_cents: None,
+        provider: None,
+        persona: None,
+        terraphim_role: None,
+        skill_chain: vec![],
+        sfia_skills: vec![],
+        fallback_provider: None,
+        fallback_model: None,
+        grace_period_secs: None,
+        max_cpu_seconds: None,
+        pre_check: None,
+        gitea_issue: None,
+        event_only: false,
+        evolution_enabled: false,
+        rlm_enabled: None,
+        bypass_kg_routing: false,
+        enabled: true,
+        project: None,
+    }
+}
+
 fn config_for(base_url: &str) -> OrchestratorConfig {
+    // The default fixture ships an enabled pr-remediation agent so the #2285
+    // scoping gate resolves and the existing single-PR behaviour is unchanged.
+    config_for_with_agents(base_url, vec![pr_remediation_agent()])
+}
+
+fn config_for_with_agents(base_url: &str, agents: Vec<AgentDefinition>) -> OrchestratorConfig {
     let working_dir = tempfile::tempdir().unwrap().keep();
     let worktree_root = working_dir.join(".worktrees");
     OrchestratorConfig {
@@ -348,7 +392,7 @@ fn config_for(base_url: &str) -> OrchestratorConfig {
             ..Default::default()
         },
         workflow: None,
-        agents: vec![],
+        agents,
         restart_cooldown_secs: 60,
         max_restart_count: 10,
         restart_budget_window_secs: 43_200,
@@ -823,4 +867,85 @@ async fn trigger_and_escalation_comments_are_not_reviewer_comments() {
         "latest_reviewer_comment must still return the genuine pr-reviewer verdict"
     );
     assert!(latest.body.contains("Confidence Score: 3/5"));
+}
+
+// -------------------------------------------------------------------------
+// Gitea terraphim-ai#2285: cross-project scoping gate (Step 3).
+// -------------------------------------------------------------------------
+
+/// A CONDITIONAL verdict in a project with NO `pr-remediation` agent must
+/// produce ZERO `@adf:pr-remediation` trigger comments. This is the scoping
+/// gate that contained the #2264 blast radius -- no agent, no dispatch, no
+/// noise.
+#[tokio::test]
+async fn no_agent_project_yields_zero_remediation() {
+    let st = ServerState::default();
+    let head = "5ca1ab1e000011";
+    st.add_pr(
+        21,
+        PrRow {
+            author: "claude-code".into(),
+            head_sha: head.into(),
+            base_ref: "main".into(),
+            diff_loc: 42,
+            title: "no-agent project".into(),
+        },
+    );
+    st.add_comment(
+        21,
+        PR_REVIEWER,
+        &verdict_body(3, 1, head),
+        "2026-01-02T00:00:00Z",
+    );
+    let base = start_server(st.clone()).await;
+
+    // Config with NO pr-remediation agent.
+    let mut orch = AgentOrchestrator::new(config_for_with_agents(&base, vec![])).unwrap();
+    let tracker = gitea_tracker(&base);
+    poll(&mut orch, &tracker).await;
+
+    let triggers = st.comments_containing(21, TRIGGER);
+    assert!(
+        triggers.is_empty(),
+        "no pr-remediation agent must yield zero trigger comments, got {}",
+        triggers.len()
+    );
+}
+
+/// Inverse of the scoping test: the SAME CONDITIONAL verdict WITH a
+/// `pr-remediation` agent present yields exactly ONE trigger comment (the
+/// gate is not over-tight).
+#[tokio::test]
+async fn agent_present_yields_one_remediation() {
+    let st = ServerState::default();
+    let head = "5ca1ab1e000022";
+    st.add_pr(
+        22,
+        PrRow {
+            author: "claude-code".into(),
+            head_sha: head.into(),
+            base_ref: "main".into(),
+            diff_loc: 42,
+            title: "agent present".into(),
+        },
+    );
+    st.add_comment(
+        22,
+        PR_REVIEWER,
+        &verdict_body(3, 1, head),
+        "2026-01-02T00:00:00Z",
+    );
+    let base = start_server(st.clone()).await;
+
+    // config_for ships an enabled pr-remediation agent by default.
+    let mut orch = AgentOrchestrator::new(config_for(&base)).unwrap();
+    let tracker = gitea_tracker(&base);
+    poll(&mut orch, &tracker).await;
+
+    let triggers = st.comments_containing(22, TRIGGER);
+    assert_eq!(
+        triggers.len(),
+        1,
+        "agent present must yield exactly one trigger comment"
+    );
 }
