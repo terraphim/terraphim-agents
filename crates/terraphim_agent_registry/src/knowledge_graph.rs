@@ -13,7 +13,6 @@ use terraphim_rolegraph::RoleGraph;
 use crate::{AgentMetadata, RegistryResult};
 
 /// Knowledge graph-based agent discovery and matching
-#[allow(dead_code)]
 pub struct KnowledgeGraphIntegration {
     /// Role graph for role-based agent specialization
     role_graph: Arc<RoleGraph>,
@@ -375,6 +374,15 @@ impl KnowledgeGraphIntegration {
 
     /// Extract concepts from text using automata
     async fn extract_concepts_from_text(&self, text: &str) -> RegistryResult<Vec<String>> {
+        // Honour the configured context window: only the leading portion of the
+        // text (up to `context_window` characters) is scanned for concepts.
+        let scan_end = text
+            .char_indices()
+            .nth(self.automata_config.context_window)
+            .map(|(idx, _)| idx)
+            .unwrap_or(text.len());
+        let text = &text[..scan_end];
+
         // Simple concept extraction - split text into words and filter
         let mut concepts = HashSet::new();
 
@@ -776,6 +784,19 @@ impl KnowledgeGraphIntegration {
                 "Consider specifying capabilities for domains: {}",
                 query_analysis.identified_domains.join(", ")
             ));
+        }
+
+        // Advise when the best available match falls below the configured
+        // similarity thresholds for role or capability compatibility.
+        if let Some(best) = matches.first()
+            && (best.score_breakdown.role_score < self.similarity_thresholds.role_similarity
+                || best.score_breakdown.capability_score
+                    < self.similarity_thresholds.capability_similarity)
+        {
+            suggestions.push(
+                "Best match falls below configured similarity thresholds; consider broadening the query"
+                    .to_string(),
+            );
         }
 
         suggestions

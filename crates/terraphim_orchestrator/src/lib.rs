@@ -150,7 +150,7 @@ use std::time::{Duration, Instant};
 use std::sync::{Arc, Mutex};
 
 use terraphim_router::RoutingEngine;
-use terraphim_spawner::health::{CircuitBreaker, HealthStatus};
+use terraphim_spawner::health::HealthStatus;
 use terraphim_spawner::output::OutputEvent;
 use terraphim_spawner::{AgentHandle, AgentSpawner, SpawnContext};
 use tokio::sync::broadcast;
@@ -195,16 +195,15 @@ struct ManagedAgent {
     mention_chain_id: Option<String>,
     mention_depth: Option<u32>,
     mention_parent_agent: Option<String>,
-    /// Concurrency permit held while the agent is running. Released on drop.
-    #[allow(dead_code)]
-    concurrency_permit: Option<concurrency::AgentPermit>,
+    /// Concurrency permit held while the agent is running. Released on drop;
+    /// the underscore prefix marks it as an intentional drop-guard field.
+    _concurrency_permit: Option<concurrency::AgentPermit>,
     /// When set, post a terminal commit status on agent exit.
     /// Tuple of (head_sha, context).
     commit_status_post: Option<(String, String)>,
     /// Temp file path for streaming agent output. Renamed to final path on exit.
     output_tmp_path: Option<PathBuf>,
     /// Worktree guard for automatic cleanup on agent crash.
-    #[allow(dead_code)]
     worktree_guard: Option<crate::worktree_guard::WorktreeGuard>,
 }
 
@@ -262,9 +261,6 @@ pub struct AgentOrchestrator {
     metaprompt_renderer: MetapromptRenderer,
     /// Output poster for posting agent output to Gitea issues.
     output_poster: Option<OutputPoster>,
-    /// Circuit breakers for each provider to prevent cascading failures.
-    #[allow(dead_code)]
-    circuit_breakers: Arc<Mutex<HashMap<String, CircuitBreaker>>>,
     /// Per-agent last-run commit hash for GitDiff strategy.
     /// Key: agent name. Value: commit SHA.
     last_run_commits: HashMap<String, String>,
@@ -284,7 +280,6 @@ pub struct AgentOrchestrator {
     /// Lazy-initialised Gitea tracker for gitea-issue pre-check.
     pre_check_tracker: Option<terraphim_tracker::GiteaTracker>,
     /// Active flow executions keyed by flow name.
-    #[allow(dead_code)]
     active_flows: HashMap<String, tokio::task::JoinHandle<flow::state::FlowRunState>>,
     /// Active compound review execution (spawned in background to avoid
     /// blocking reconcile_tick). None when no compound review is running.
@@ -412,7 +407,6 @@ impl ProviderRateLimitWindow {
         self.blocked_until.insert(provider.to_string(), until);
     }
 
-    #[allow(dead_code)]
     fn is_blocked(&self, provider: &str) -> bool {
         self.blocked_until
             .get(provider)
@@ -420,11 +414,10 @@ impl ProviderRateLimitWindow {
     }
 
     fn blocked_providers(&self) -> Vec<String> {
-        let now = Instant::now();
         self.blocked_until
-            .iter()
-            .filter(|(_, until)| **until > now)
-            .map(|(k, _)| k.clone())
+            .keys()
+            .filter(|provider| self.is_blocked(provider))
+            .cloned()
             .collect()
     }
 
@@ -975,7 +968,6 @@ impl AgentOrchestrator {
             persona_registry,
             metaprompt_renderer,
             output_poster,
-            circuit_breakers: Arc::new(Mutex::new(HashMap::new())),
             last_run_commits: HashMap::new(),
             last_cron_fire: HashMap::new(),
             last_compound_review_fired_at: None,

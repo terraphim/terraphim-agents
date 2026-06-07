@@ -18,13 +18,9 @@ pub struct FcctlBridge {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 struct VmSession {
-    vm_id: String,
-    agent_id: String,
     history: Vec<CommandHistoryEntry>,
     last_snapshot_id: Option<String>,
-    created_at: chrono::DateTime<Utc>,
 }
 
 impl FcctlBridge {
@@ -99,11 +95,8 @@ impl FcctlBridge {
         let mut sessions = self.agent_sessions.write().await;
         let session_key = format!("{}:{}", vm_id, agent_id);
         let session = sessions.entry(session_key).or_insert_with(|| VmSession {
-            vm_id: vm_id.to_string(),
-            agent_id: agent_id.to_string(),
             history: Vec::new(),
             last_snapshot_id: None,
-            created_at: Utc::now(),
         });
 
         session.history.push(entry);

@@ -418,7 +418,6 @@ Respond with ONLY valid JSON array:
 
         // Try to parse suggestions and update entities
         #[derive(Deserialize)]
-        #[allow(dead_code)]
         struct ReviewSuggestion {
             original: String,
             suggested_uri: Option<String>,
@@ -429,6 +428,14 @@ Respond with ONLY valid JSON array:
 
         if let Ok(suggestions) = serde_json::from_str::<Vec<ReviewSuggestion>>(&response.content) {
             for suggestion in suggestions {
+                if let Some(reason) = &suggestion.reason {
+                    log::debug!(
+                        "Review suggestion for '{}' (confidence {:.2}): {}",
+                        suggestion.original,
+                        suggestion.confidence,
+                        reason
+                    );
+                }
                 if let Some(entity) = entities
                     .iter_mut()
                     .find(|e| e.raw_value == suggestion.original)

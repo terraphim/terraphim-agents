@@ -68,8 +68,6 @@ impl std::fmt::Debug for ProjectDispatchState {
 #[derive(Debug, Clone)]
 struct DispatchRecord {
     dispatched_at: Instant,
-    #[allow(dead_code)]
-    agent: String,
 }
 
 /// Cross-project meta-coordinator.
@@ -298,14 +296,13 @@ impl MetaCoordinator {
     }
 
     /// Mark an issue as dispatched.
-    async fn mark_dispatched(&self, project_id: &str, issue_id: &str, agent: &str) {
+    async fn mark_dispatched(&self, project_id: &str, issue_id: &str) {
         let key = (project_id.to_string(), issue_id.to_string());
         let mut dispatched = self.dispatched.lock().await;
         dispatched.insert(
             key,
             DispatchRecord {
                 dispatched_at: Instant::now(),
-                agent: agent.to_string(),
             },
         );
     }
@@ -379,8 +376,7 @@ impl MetaCoordinator {
             };
 
             dispatcher.enqueue(task);
-            self.mark_dispatched(&candidate.project_id, &issue_id, &agent)
-                .await;
+            self.mark_dispatched(&candidate.project_id, &issue_id).await;
 
             info!(
                 project = %candidate.project_id,
@@ -705,8 +701,7 @@ mod tests {
 
         assert!(!mc.is_dispatched("terraphim-ai", "42").await);
 
-        mc.mark_dispatched("terraphim-ai", "42", "implementation-swarm")
-            .await;
+        mc.mark_dispatched("terraphim-ai", "42").await;
 
         assert!(mc.is_dispatched("terraphim-ai", "42").await);
         assert!(!mc.is_dispatched("terraphim-ai", "43").await);
@@ -729,7 +724,7 @@ mod tests {
             last_cleanup: Instant::now(),
         };
 
-        mc.mark_dispatched("terraphim-ai", "42", "agent").await;
+        mc.mark_dispatched("terraphim-ai", "42").await;
         assert!(mc.is_dispatched("terraphim-ai", "42").await);
 
         // Wait for TTL to expire

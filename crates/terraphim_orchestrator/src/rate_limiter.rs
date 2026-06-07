@@ -24,9 +24,6 @@ pub fn is_rate_limit_backoff_enabled() -> bool {
 /// Rate limit state for a single provider.
 #[derive(Debug, Clone)]
 struct ProviderRateLimit {
-    /// When the rate limit was first detected.
-    #[allow(dead_code)]
-    limited_at: Instant,
     /// Number of consecutive rate limit events.
     consecutive_count: u32,
     /// Current backoff duration.
@@ -38,7 +35,6 @@ struct ProviderRateLimit {
 impl ProviderRateLimit {
     fn new() -> Self {
         Self {
-            limited_at: Instant::now(),
             consecutive_count: 0,
             backoff_duration: Duration::from_secs(60),
             backoff_until: Some(Instant::now() + Duration::from_secs(60)),

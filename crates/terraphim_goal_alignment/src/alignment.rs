@@ -24,12 +24,12 @@ pub struct KnowledgeGraphGoalAligner {
     goal_hierarchy: Arc<RwLock<GoalHierarchy>>,
     /// Knowledge graph analyzer
     kg_analyzer: Arc<KnowledgeGraphGoalAnalyzer>,
-    /// Agent registry for agent-goal assignments
-    #[allow(dead_code)]
-    agent_registry: Arc<dyn AgentRegistry>,
-    /// Role graph for role-based operations
-    #[allow(dead_code)]
-    role_graph: Arc<RoleGraph>,
+    /// Agent registry for agent-goal assignments. Retained as a collaborator
+    /// for assignment operations; not yet dereferenced by current methods.
+    _agent_registry: Arc<dyn AgentRegistry>,
+    /// Role graph for role-based operations. Retained as a collaborator for
+    /// role-based operations; not yet dereferenced by current methods.
+    _role_graph: Arc<RoleGraph>,
     /// Alignment configuration
     config: AlignmentConfig,
     /// Alignment statistics
@@ -219,8 +219,8 @@ impl KnowledgeGraphGoalAligner {
         Self {
             goal_hierarchy: Arc::new(RwLock::new(GoalHierarchy::new())),
             kg_analyzer,
-            agent_registry,
-            role_graph,
+            _agent_registry: agent_registry,
+            _role_graph: role_graph,
             config,
             statistics: Arc::new(RwLock::new(AlignmentStatistics::default())),
         }
