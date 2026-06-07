@@ -223,6 +223,11 @@ pub struct OrchestratorConfig {
     /// without a remote).
     #[serde(default)]
     pub post_merge_gate: Option<PostMergeGateConfig>,
+    /// Auto-merge / remediation subsystem configuration (Gitea
+    /// terraphim-ai#2285). Omit for safe defaults; set
+    /// `max_remediation_attempts = 0` as the kill-switch.
+    #[serde(default)]
+    pub auto_merge: Option<AutoMergeConfig>,
     /// Shared learning system configuration.
     #[serde(default)]
     pub learning: LearningConfig,
@@ -503,6 +508,53 @@ impl Default for PostMergeGateConfig {
             max_test_duration_secs: default_post_merge_gate_max_test_duration_secs(),
             revert_push_remote: default_post_merge_gate_remote(),
             revert_push_branch: default_post_merge_gate_branch(),
+        }
+    }
+}
+
+/// Auto-merge / remediation subsystem configuration (Gitea terraphim-ai#2285).
+///
+/// Maps into [`crate::pr_review::AutoMergeCriteria`] in `poll_pending_reviews`
+/// and supplies the fleet-wide per-tick remediation dispatch cap. When the
+/// whole block is omitted, all defaults apply (parity with `post_merge_gate`).
+///
+/// Operational kill-switch: set `max_remediation_attempts = 0` to disable the
+/// autonomous remediation loop entirely (escalate-only, pre-#2264 behaviour).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutoMergeConfig {
+    /// Bounded remediation attempts per `(project, pr)` before escalating.
+    /// `0` disables the loop (kill-switch). Default 3.
+    #[serde(default = "default_auto_merge_max_attempts")]
+    pub max_remediation_attempts: u32,
+    /// Fleet-wide cap on `@adf:pr-remediation` trigger comments dispatched in a
+    /// single `poll_pending_reviews` tick. Bounds the cold-start stampede even
+    /// before persisted state exists. Default 2 (safe-by-default; small drip).
+    #[serde(default = "default_auto_merge_max_dispatches_per_tick")]
+    pub max_dispatches_per_tick: u32,
+    /// Minimum coordinator confidence (1-5) for a clean auto-merge. Maps to
+    /// `AutoMergeCriteria::min_confidence`. Default 5.
+    #[serde(default = "default_auto_merge_min_confidence")]
+    pub min_confidence: u8,
+}
+
+fn default_auto_merge_max_attempts() -> u32 {
+    crate::pr_review::default_max_remediation_attempts()
+}
+
+fn default_auto_merge_max_dispatches_per_tick() -> u32 {
+    2
+}
+
+fn default_auto_merge_min_confidence() -> u8 {
+    5
+}
+
+impl Default for AutoMergeConfig {
+    fn default() -> Self {
+        Self {
+            max_remediation_attempts: default_auto_merge_max_attempts(),
+            max_dispatches_per_tick: default_auto_merge_max_dispatches_per_tick(),
+            min_confidence: default_auto_merge_min_confidence(),
         }
     }
 }
@@ -4112,5 +4164,96 @@ root = "{root}"
         // Skips with a warning; no error, no agents added.
         config.merge_project_sources().unwrap();
         assert!(config.agents.is_empty());
+    }
+
+    #[test]
+    fn auto_merge_block_omitted_yields_none_and_defaults() {
+        // Gitea terraphim-ai#2285: when the [auto_merge] block is omitted the
+        // field is None; consumers fall back to AutoMergeConfig::default().
+        let toml = r#"
+working_dir = "/tmp/t"
+
+[nightwatch]
+
+[compound_review]
+schedule = "0 2 * * *"
+repo_path = "/tmp/repo"
+"#;
+        let config = OrchestratorConfig::from_toml(toml).unwrap();
+        assert!(config.auto_merge.is_none());
+        let effective = config.auto_merge.clone().unwrap_or_default();
+        assert_eq!(effective.max_remediation_attempts, 3);
+        assert_eq!(effective.max_dispatches_per_tick, 2);
+        assert_eq!(effective.min_confidence, 5);
+    }
+
+    #[test]
+    fn auto_merge_block_present_overrides_defaults() {
+        // Gitea terraphim-ai#2285: explicit values override the defaults,
+        // including the max_remediation_attempts = 0 kill-switch.
+        let toml = r#"
+working_dir = "/tmp/t"
+
+[nightwatch]
+
+[compound_review]
+schedule = "0 2 * * *"
+repo_path = "/tmp/repo"
+
+[auto_merge]
+max_remediation_attempts = 0
+max_dispatches_per_tick = 5
+min_confidence = 4
+"#;
+        let config = OrchestratorConfig::from_toml(toml).unwrap();
+        let am = config.auto_merge.as_ref().expect("auto_merge present");
+        assert_eq!(am.max_remediation_attempts, 0);
+        assert_eq!(am.max_dispatches_per_tick, 5);
+        assert_eq!(am.min_confidence, 4);
+    }
+
+    #[test]
+    fn auto_merge_partial_block_fills_missing_with_defaults() {
+        // Gitea terraphim-ai#2285: per-field serde defaults apply when a
+        // subset of keys is given.
+        let toml = r#"
+working_dir = "/tmp/t"
+
+[nightwatch]
+
+[compound_review]
+schedule = "0 2 * * *"
+repo_path = "/tmp/repo"
+
+[auto_merge]
+max_remediation_attempts = 1
+"#;
+        let config = OrchestratorConfig::from_toml(toml).unwrap();
+        let am = config.auto_merge.as_ref().expect("auto_merge present");
+        assert_eq!(am.max_remediation_attempts, 1);
+        assert_eq!(am.max_dispatches_per_tick, 2);
+        assert_eq!(am.min_confidence, 5);
+    }
+
+    #[test]
+    fn auto_merge_config_maps_into_criteria() {
+        // Gitea terraphim-ai#2285: the config -> criteria mapping carries
+        // only the operator-tunable fields; structural thresholds stay default.
+        use crate::pr_review::AutoMergeCriteria;
+        let cfg = AutoMergeConfig {
+            max_remediation_attempts: 0,
+            max_dispatches_per_tick: 7,
+            min_confidence: 3,
+        };
+        let criteria = AutoMergeCriteria::from(&cfg);
+        assert_eq!(criteria.max_remediation_attempts, 0);
+        assert_eq!(criteria.min_confidence, 3);
+        // Structural thresholds keep their defaults.
+        let default = AutoMergeCriteria::default();
+        assert_eq!(criteria.max_p0, default.max_p0);
+        assert_eq!(criteria.max_p1, default.max_p1);
+        assert_eq!(criteria.max_diff_loc, default.max_diff_loc);
+        assert_eq!(criteria.require_all_criteria, default.require_all_criteria);
+        assert_eq!(criteria.require_agent_author, default.require_agent_author);
     }
 }

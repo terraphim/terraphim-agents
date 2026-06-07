@@ -58,7 +58,11 @@ impl AgentOrchestrator {
             return Ok(());
         }
 
-        let criteria = pr_review::AutoMergeCriteria::default();
+        // Build the auto-merge criteria from the operator config block
+        // (Gitea terraphim-ai#2285). When omitted, defaults apply (parity with
+        // `post_merge_gate`); `max_remediation_attempts = 0` is the kill-switch.
+        let auto_merge_cfg = self.config.auto_merge.clone().unwrap_or_default();
+        let criteria = pr_review::AutoMergeCriteria::from(&auto_merge_cfg);
 
         for (project_id, gitea_cfg) in targets {
             let tracker_cfg = terraphim_tracker::GiteaConfig {
