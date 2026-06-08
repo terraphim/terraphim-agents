@@ -965,7 +965,8 @@ impl AgentOrchestrator {
                     } else {
                         debug!(agent = %name, path = %final_path.display(), "wrote agent output log");
                     }
-                    let _ = std::fs::remove_file(tmp_path);
+                    // Defer deletion until after the verdict poster has
+                    // had a chance to read the drain (Refs #2301 fix).
                 } else {
                     // Fallback: no drain task (shouldn't happen), write from
                     // the in-memory output_lines instead.
@@ -1294,6 +1295,12 @@ impl AgentOrchestrator {
             if let Some(ref wt) = worktree_path {
                 self.remove_agent_worktree(&name, wt, project_repo).await;
             }
+        }
+
+        // Clean up deferred tmp drain files now that the verdict poster
+        // has had a chance to read them (Refs #2301 fix).
+        for (_, tmp_path) in drain_paths {
+            let _ = std::fs::remove_file(&tmp_path);
         }
     }
 
