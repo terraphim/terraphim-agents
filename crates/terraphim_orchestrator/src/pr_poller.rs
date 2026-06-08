@@ -251,6 +251,13 @@ pub enum EvaluationOutcome {
     NoReviewerComment,
     /// A reviewer comment exists but did not parse as a structural verdict.
     ParseError { reason: String },
+    /// A reviewer verdict exists and parses, but its `Last reviewed commit:`
+    /// footer does not match the PR head — the review is stale. The poller must
+    /// NOT merge and must NOT remediate; it treats the head as un-reviewed
+    /// (awaiting a fresh review). Distinct from [`Self::HumanReviewNeeded`] so
+    /// the staleness reason is logged and gated separately (Gitea
+    /// terraphim-ai#2275).
+    StaleReview { reviewed: String, head: String },
 }
 
 /// Return `true` when `comment.user_login == PR_REVIEWER_LOGIN` **or** the
@@ -377,16 +384,16 @@ pub fn evaluate_pr_verdict(
         }
     };
 
-    // 2b. Structural SHA-bind (closes research §2.2): the verdict footer's
-    //     `commit_short_hash` must reference the current head, else the review
-    //     is stale. `commit_short_hash` is a short prefix; `head_sha` may be
-    //     full or short, so compare by prefix in either direction.
-    if !sha_prefix_matches(&verdict.commit_short_hash, &pr.head_sha) {
-        return EvaluationOutcome::HumanReviewNeeded {
-            reason: format!(
-                "structural verdict reviewed {} but head is {} (stale review)",
-                verdict.commit_short_hash, pr.head_sha
-            ),
+    // 2b. Structural SHA-bind (Gitea terraphim-ai#2275): the verdict footer's
+    //     `commit_short_hash` must be a prefix of the current head, else the
+    //     review is stale. Returns the distinct `StaleReview` outcome so the
+    //     caller logs it separately and it is gated out of BOTH the merge and
+    //     remediation paths (a stale verdict must not falsely merge, and a
+    //     stale below-threshold verdict must not be treated as remediable).
+    if !head_matches_footer(&pr.head_sha, &verdict.commit_short_hash) {
+        return EvaluationOutcome::StaleReview {
+            reviewed: verdict.commit_short_hash.clone(),
+            head: pr.head_sha.clone(),
         };
     }
 
@@ -484,6 +491,22 @@ fn findings_excerpt(body: &str) -> String {
 /// (`commit_short_hash`, typically 7-8 chars) to the PR's current `head_sha`
 /// (which may be a full 40-char SHA), closing the latent stale-review gap
 /// (research §2.2).
+/// True when `footer` (a short or full git hash) is a case-insensitive prefix
+/// of the full `head` SHA. An empty (or whitespace-only) footer never matches.
+///
+/// Unlike [`sha_prefix_matches`] (bidirectional, with a 7-char floor), this is
+/// the direct head-binds-footer test the verdict gate uses: `PrSummary::head_sha`
+/// is the full 40-char SHA and the verdict footer is its short prefix, so a
+/// one-directional `head.starts_with(footer)` is the correct, intent-revealing
+/// check for the staleness gate (Gitea terraphim-ai#2275).
+pub fn head_matches_footer(head: &str, footer: &str) -> bool {
+    let f = footer.trim();
+    !f.is_empty()
+        && head
+            .to_ascii_lowercase()
+            .starts_with(&f.to_ascii_lowercase())
+}
+
 pub fn sha_prefix_matches(footer_short: &str, head: &str) -> bool {
     let a = footer_short.trim().to_lowercase();
     let b = head.trim().to_lowercase();
@@ -1074,6 +1097,34 @@ mod tests {
     }
 
     #[test]
+    fn head_matches_footer_prefix_match() {
+        assert!(head_matches_footer(
+            "abc123def4567890aabbccddeeff00112233445566",
+            "abc123"
+        ));
+    }
+
+    #[test]
+    fn head_matches_footer_case_insensitive() {
+        assert!(head_matches_footer(
+            "ABC123def4567890aabbccddeeff00112233445566",
+            "abc123"
+        ));
+    }
+
+    #[test]
+    fn head_matches_footer_empty_footer_never_matches() {
+        assert!(!head_matches_footer("abc123def4567890", ""));
+        // whitespace-only footer is also treated as empty.
+        assert!(!head_matches_footer("abc123def4567890", "   "));
+    }
+
+    #[test]
+    fn head_matches_footer_rejects_mismatch() {
+        assert!(!head_matches_footer("abc123def4567890", "def999"));
+    }
+
+    #[test]
     fn parse_rfc3339_to_unix_parses_valid() {
         // 2026-03-31T12:00:00Z
         assert_eq!(
@@ -1298,18 +1349,21 @@ mod tests {
     }
 
     #[test]
-    fn evaluate_verdict_stale_sha_below_threshold_is_human_review() {
+    fn evaluate_verdict_stale_sha_below_threshold_is_stale_review() {
         // The structural SHA-bind fires before the CONDITIONAL classification:
-        // a verdict reviewed against a different head is stale -> HumanReviewNeeded.
+        // a verdict reviewed against a different head is stale -> StaleReview
+        // (Gitea terraphim-ai#2275). Must NOT fall through to Remediate even
+        // though confidence is below threshold and there are no P0 findings.
         let p = pr(8, "claude-code", "deadbeef99aa11", 42);
         let body = verdict_body(3, 0, 1); // footer SHA is 2ef451d8, head is deadbeef...
         let c = comment(8, PR_REVIEWER_LOGIN, &body, "2026-01-02T00:00:00Z");
         let out = evaluate_pr_verdict(&p, &[c], &[], &AutoMergeCriteria::default(), &[]);
         match out {
-            EvaluationOutcome::HumanReviewNeeded { reason } => {
-                assert!(reason.contains("stale review"), "got {reason}");
+            EvaluationOutcome::StaleReview { reviewed, head } => {
+                assert_eq!(reviewed, "2ef451d8");
+                assert_eq!(head, "deadbeef99aa11");
             }
-            other => panic!("expected HumanReviewNeeded (stale), got {other:?}"),
+            other => panic!("expected StaleReview, got {other:?}"),
         }
     }
 
