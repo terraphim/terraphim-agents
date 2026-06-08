@@ -1,0 +1,18 @@
+# agent: pr-reviewer
+# exit_code: Some(0)
+# exit_class: success
+# wall_time: 188.2s
+# model: zai-coding-plan/glm-5.1
+{"type":"session","version":3,"id":"abc","timestamp":"2026-06-08T09:00:00Z","provider":"kimi-coding","modelId":"k2p5"}
+{"type":"agent_start","sessionId":"abc"}
+{"type":"message_start","message":{"role":"user","content":"Structural review of PR #24: Fix #2301 verdict-comment posting (project=terraphim-agents, size=600 LOC, author=root, head=2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d)"}}
+{"type":"message_end","message":{"role":"user","content":"Structural review of PR #24: ..."}}
+{"type":"turn_start","sessionId":"abc","turnIndex":0}
+{"type":"message_start","message":{"role":"assistant","content":[]}}
+{"type":"message_update","message":{"role":"assistant","content":[{"type":"text","text":"### Summary\n\nThis PR makes the orchestrator own the verdict comment posting from the captured drain output and makes the adf/pr-reviewer status verdict-derived. No more silent false-green exits."}]}}
+{"type":"message_update","message":{"role":"assistant","content":[{"type":"text","text":"\n\n### Confidence Score: 5/5\n\nNo regressions; the new poster + extractor + idempotency keys are cleanly scoped and well-tested."}]}}
+{"type":"message_update","message":{"role":"assistant","content":[{"type":"text","text":"\n\n### Inline Findings\n\n**P2 pr_review/extractor.rs**: consider adding a `Lagged`-tolerant drain path even though the primary source is the file. Belt and braces."}]}}
+{"type":"message_update","message":{"role":"assistant","content":[{"type":"text","text":"\n\n<sub>Last reviewed commit: 2a3b4c5 | Reviews (1)</sub>\n"}]}}
+{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"### Summary\n\nThis PR makes the orchestrator own the verdict comment posting from the captured drain output and makes the adf/pr-reviewer status verdict-derived. No more silent false-green exits.\n\n### Confidence Score: 5/5\n\nNo regressions; the new poster + extractor + idempotency keys are cleanly scoped and well-tested.\n\n### Inline Findings\n\n**P2 pr_review/extractor.rs**: consider adding a `Lagged`-tolerant drain path even though the primary source is the file. Belt and braces.\n\n<sub>Last reviewed commit: 2a3b4c5 | Reviews (1)</sub>\n"}]}}
+{"type":"turn_end","sessionId":"abc","turnIndex":0}
+{"type":"agent_end","sessionId":"abc"}

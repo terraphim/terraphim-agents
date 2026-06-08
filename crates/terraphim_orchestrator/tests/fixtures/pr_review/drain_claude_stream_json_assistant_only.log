@@ -1,0 +1,21 @@
+# agent: pr-reviewer
+# exit_code: Some(0)
+# exit_class: success
+# wall_time: 92.1s
+# model: anthropic/claude-haiku-4-5
+{"type":"message_start","message":{"id":"msg_01","type":"message","role":"assistant","content":[],"model":"claude-haiku-4-5","stop_reason":null,"usage":{"input_tokens":1234,"output_tokens":0}}}
+{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"### Summary\n\nThis PR tightens the review-gate by SHA-binding the verdict path."}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"\n\n### Confidence Score: 5/5\n\nZero P0, zero P1."}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"\n\n### Inline Findings\n\n**P2 reconcile_impl.rs, line 540**: drain log take is fine, just ensure drain task is joined first."}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"\n\n<sub>Last reviewed commit: 74994d2 | Reviews (1)</sub>\n"}}
+{"type":"content_block_stop","index":0}
+{"type":"message_delta","delta":{"stop_reason":"end_turn"}}
+{"type":"message_stop","message":{"stop_reason":"end_turn"}}
+{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"### Summary\n\nThis PR tightens the review-gate by SHA-binding the verdict path."}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"\n\n### Confidence Score: 4/5\n\nThis was a re-review; lowered confidence because the SHA-bind is a behaviour change that warrants a human glance."}}
+{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"\n\n### Inline Findings\n\n**P2 reconcile_impl.rs, line 540**: drain log take is fine, just ensure drain task is joined first.\n\n<sub>Last reviewed commit: 74994d2 | Reviews (2)</sub>\n"}}
+{"type":"content_block_stop","index":0}
+{"type":"message_delta","delta":{"stop_reason":"end_turn"}}
+{"type":"message_stop","message":{"stop_reason":"end_turn"}}

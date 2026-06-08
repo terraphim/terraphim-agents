@@ -22,6 +22,9 @@
 //! - Footer `<sub>Last reviewed commit: <short hash> | Reviews (N)</sub>` —
 //!   the `| Reviews (N)` suffix is optional for first-round reviews.
 
+pub mod extractor;
+pub mod poster;
+
 use thiserror::Error;
 
 /// Parsed review verdict extracted from a single review comment body.

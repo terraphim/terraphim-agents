@@ -332,7 +332,7 @@ impl OutputPoster {
         agent_name: &str,
         issue_number: u64,
         body: &str,
-    ) -> Result<(), String> {
+    ) -> Result<u64, String> {
         let Some(tracker) = self.tracker_for(project, agent_name) else {
             let msg = format!(
                 "no Gitea tracker configured for project {} and no fallback available",
@@ -351,7 +351,7 @@ impl OutputPoster {
                     own_token = self.has_own_token(project, agent_name),
                     "posted raw comment as agent"
                 );
-                Ok(())
+                Ok(comment.id)
             }
             Err(e) => {
                 let msg = format!(
@@ -370,7 +370,7 @@ impl OutputPoster {
         agent_name: &str,
         issue_number: u64,
         body: &str,
-    ) -> Result<(), String> {
+    ) -> Result<u64, String> {
         let project = self
             .fallback_project
             .clone()

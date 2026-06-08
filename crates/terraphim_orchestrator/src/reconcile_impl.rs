@@ -523,6 +523,12 @@ impl AgentOrchestrator {
         let mut quota_exits: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut exit_telemetry: Vec<(String, control_plane::telemetry::CompletionEvent)> =
             Vec::new();
+        // Per-exited-agent drain log paths, populated when the
+        // `output_tmp_path.take()` happens. The second loop uses this
+        // map to call the verdict poster with the actual drain file
+        // path (Refs #2301).
+        let mut drain_paths: std::collections::HashMap<(String, String), PathBuf> =
+            std::collections::HashMap::new();
         for (key, def, status) in &exited {
             let name = &key.1;
             let mut stdout_lines: Vec<String> = Vec::new();
@@ -538,33 +544,83 @@ impl AgentOrchestrator {
                     .or_else(|| managed.definition.model.clone())
                     .unwrap_or_default();
                 agent_tmp_path = managed.output_tmp_path.take();
+                if let Some(p) = agent_tmp_path.as_ref() {
+                    drain_paths.insert(key.clone(), p.clone());
+                }
 
-                while let Ok(event) = managed.output_rx.try_recv() {
-                    self.nightwatch.observe(name, &event);
-                    match &event {
-                        crate::OutputEvent::Stdout { line, .. } => {
-                            stdout_lines.push(line.clone());
-                            output_lines.push(line.clone());
-                            if let Some(ce) = Self::parse_stdout_for_telemetry(
-                                &cli_tool,
-                                line,
-                                &session_id,
-                                &model,
-                            ) {
-                                exit_telemetry.push((name.clone(), ce));
+                // Lagged-tolerant drain of the broadcast receiver (Refs #2301).
+                // The receiver is not actively pumped during the run; over a
+                // 240s streaming output the 256-slot ring overflows and
+                // `try_recv` returns `Err(Lagged(n))`. A `while let Ok` loop
+                // bails on the first error; the explicit `Lagged` arm below
+                // keeps draining and accumulates the lag count so the
+                // broadcast overflow is visible in the AgentRunRecord.
+                let mut lag_total: u64 = 0;
+                loop {
+                    match managed.output_rx.try_recv() {
+                        Ok(event) => {
+                            self.nightwatch.observe(name, &event);
+                            match &event {
+                                crate::OutputEvent::Stdout { line, .. } => {
+                                    stdout_lines.push(line.clone());
+                                    output_lines.push(line.clone());
+                                    if let Some(ce) = Self::parse_stdout_for_telemetry(
+                                        &cli_tool,
+                                        line,
+                                        &session_id,
+                                        &model,
+                                    ) {
+                                        exit_telemetry.push((name.clone(), ce));
+                                    }
+                                }
+                                crate::OutputEvent::Stderr { line, .. } => {
+                                    stderr_lines.push(line.clone());
+                                    output_lines.push(format!("[stderr] {}", line));
+                                    if let Some(ce) =
+                                        Self::parse_stderr_for_telemetry(line, &session_id, &model)
+                                    {
+                                        exit_telemetry.push((name.clone(), ce));
+                                    }
+                                }
+                                _ => {}
                             }
                         }
-                        crate::OutputEvent::Stderr { line, .. } => {
-                            stderr_lines.push(line.clone());
-                            output_lines.push(format!("[stderr] {}", line));
-                            if let Some(ce) =
-                                Self::parse_stderr_for_telemetry(line, &session_id, &model)
-                            {
-                                exit_telemetry.push((name.clone(), ce));
-                            }
+                        Err(tokio::sync::broadcast::error::TryRecvError::Lagged(n)) => {
+                            // Continue draining; the broadcast ring overflowed
+                            // so subsequent try_recv calls may also Lag. We
+                            // track the total so it can be observed.
+                            lag_total = lag_total.saturating_add(n);
+                            continue;
                         }
-                        _ => {}
+                        Err(tokio::sync::broadcast::error::TryRecvError::Closed) => {
+                            // Sender dropped; drain is complete.
+                            if lag_total > 0 {
+                                debug!(
+                                    agent = %name,
+                                    lag_total, "drained output_rx with broadcast lag"
+                                );
+                            }
+                            break;
+                        }
+                        Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
                     }
+                }
+
+                // Prefer the orchestrator-written drain `.log` for the
+                // downstream verdict extractor and the rate-limit
+                // classifier. The broadcast drain is incomplete on long
+                // runs (Lagged above); the file is the only complete
+                // record. We union the two sources so the classifier's
+                // rate-limit pattern matching still sees what made it
+                // through the channel.
+                let drain_lines = read_drain_log(&agent_tmp_path);
+                if !drain_lines.is_empty() {
+                    // Lines from the drain may overlap with the broadcast
+                    // receiver; we use the drain lines for the final union
+                    // but keep the receiver's parse_stdout_for_telemetry
+                    // extras (which already fired above).
+                    stdout_lines = drain_lines.clone();
+                    output_lines = drain_lines;
                 }
             }
 
@@ -976,35 +1032,101 @@ impl AgentOrchestrator {
         // Capture worktree_path before removing so we can commit + clean up.
         for (key, def, status) in exited {
             let name = key.1.clone();
-            let (worktree_path, commit_status_post) = {
+            let (worktree_path, commit_status_post, verdict_post) = {
                 let agent = self.active_agents.get(&key);
                 (
                     agent.and_then(|m| m.worktree_path.clone()),
                     agent.and_then(|m| m.commit_status_post.clone()),
+                    agent.and_then(|m| m.verdict_post.clone()),
                 )
             };
 
             // Post terminal commit status if this agent was dispatched with one.
+            // For pr_dispatch agents (pr-reviewer / pr-validator / pr-verifier)
+            // the `verdict_post` is set and the status is VERDICT-DERIVED
+            // (Refs #2301): we read the agent's drain .log, post a parseable
+            // verdict comment, and the `adf/<reviewer>` status reflects the
+            // verdict presence/absence, not the agent exit code. A
+            // no-parseable-verdict run is NOT green -- it posts `failure`.
             if let Some((ref head_sha, ref context)) = commit_status_post {
-                let exit_success = status.success();
-                let state = if exit_success {
-                    terraphim_tracker::StatusState::Success
+                if let Some(meta) = verdict_post.as_ref() {
+                    // Verdict path. Resolve the drain path from the map
+                    // populated in the first loop; on a missing path
+                    // surface NoDrain -> StatusState::Error.
+                    let drain_path = drain_paths.get(&key).cloned();
+                    let (state, description) = if let (Some(poster), Some(drain)) =
+                        (self.output_poster.as_ref(), drain_path.as_ref())
+                    {
+                        let outcome =
+                            crate::pr_review::poster::post_verdict_from_drain(drain, meta, poster)
+                                .await;
+                        match outcome {
+                            crate::pr_review::poster::VerdictPostOutcome::Posted { .. } => (
+                                terraphim_tracker::StatusState::Success,
+                                format!("{} verdict posted", meta.agent_name),
+                            ),
+                            crate::pr_review::poster::VerdictPostOutcome::AlreadyPresent {
+                                ..
+                            } => (
+                                terraphim_tracker::StatusState::Success,
+                                format!("{} verdict already present for head", meta.agent_name),
+                            ),
+                            crate::pr_review::poster::VerdictPostOutcome::NoParseableVerdict {
+                                reason,
+                            } => (
+                                terraphim_tracker::StatusState::Failure,
+                                format!("{} no parseable verdict: {}", meta.agent_name, reason),
+                            ),
+                            crate::pr_review::poster::VerdictPostOutcome::NoDrain { reason } => (
+                                terraphim_tracker::StatusState::Error,
+                                format!("{} drain unreadable: {}", meta.agent_name, reason),
+                            ),
+                        }
+                    } else {
+                        // No output_poster or no drain path -- mark
+                        // the run as a verdict failure so the gate
+                        // is not falsely green.
+                        (
+                            terraphim_tracker::StatusState::Failure,
+                            format!(
+                                "{} verdict path unavailable (poster={}, drain={})",
+                                meta.agent_name,
+                                self.output_poster.is_some(),
+                                drain_path.is_some()
+                            ),
+                        )
+                    };
+                    self.post_terminal_commit_status(
+                        head_sha,
+                        context,
+                        state,
+                        &description,
+                        def.project.as_deref(),
+                    )
+                    .await;
                 } else {
-                    terraphim_tracker::StatusState::Failure
-                };
-                let description = if exit_success {
-                    format!("{} passed", def.name)
-                } else {
-                    format!("{} failed (exit {})", def.name, status.code().unwrap_or(-1))
-                };
-                self.post_terminal_commit_status(
-                    head_sha,
-                    context,
-                    state,
-                    &description,
-                    def.project.as_deref(),
-                )
-                .await;
+                    // Existing exit-code-derived path for non-pr_dispatch
+                    // agents (build-runner, etc.).
+                    let exit_success = status.success();
+                    let state = if exit_success {
+                        terraphim_tracker::StatusState::Success
+                    } else {
+                        terraphim_tracker::StatusState::Failure
+                    };
+                    let description = if exit_success {
+                        format!("{} passed", def.name)
+                    } else {
+                        format!("{} failed (exit {})", def.name, status.code().unwrap_or(-1))
+                    };
+                    self.post_terminal_commit_status(
+                        head_sha,
+                        context,
+                        state,
+                        &description,
+                        def.project.as_deref(),
+                    )
+                    .await;
+                }
             }
 
             // Disarm worktree guard on success so it doesn't conflict with
@@ -1493,6 +1615,36 @@ pub(crate) fn provider_health_effect(
     }
 }
 
+/// Read the orchestrator-written drain `.log` file for a given agent.
+///
+/// The drain task is a `tokio::spawn`'d reader that writes the agent's full
+/// stdout/stderr to a temp file (`start_output_log_drain`, `lib.rs:1093`).
+/// It is the only complete record of the agent's output: the broadcast
+/// channel's `output_rx` lags out over 240s of streaming output (256-slot
+/// ring overflow) and `try_recv` reports `Err(Lagged(n))` on the first call,
+/// which the `while let Ok` loop bails on. Reading the drain file is the
+/// orchestrator-side work-around for that capture gap (Refs #2301).
+///
+/// Returns an empty `Vec` if the path is `None`, the file does not exist, or
+/// the read fails for any other reason; a `warn!` log is emitted in the
+/// failure cases so the missing drain is visible in operator logs.
+pub(crate) fn read_drain_log(path: &Option<PathBuf>) -> Vec<String> {
+    let Some(p) = path else {
+        return Vec::new();
+    };
+    match std::fs::read_to_string(p) {
+        Ok(content) => content.lines().map(|s| s.to_string()).collect(),
+        Err(e) => {
+            warn!(
+                path = %p.display(),
+                error = %e,
+                "read_drain_log: failed to read drain file; downstream extractor will see no output"
+            );
+            Vec::new()
+        }
+    }
+}
+
 #[cfg(test)]
 mod auto_commit_gate_tests {
     use super::dispatch_is_read_only;
@@ -1620,5 +1772,76 @@ mod provider_health_effect_tests {
             provider_health_effect(ExitClass::ModelError, true),
             ProviderHealthEffect::Neutral
         );
+    }
+}
+
+#[cfg(test)]
+mod drain_log_tests {
+    //! Refs #2301: the orchestrator reads the agent's drain `.log` to recover
+    //! the full output the broadcast channel's `output_rx` would otherwise
+    //! lose to the 256-slot ring overflow. These tests pin the helper.
+
+    use super::read_drain_log;
+    use std::path::PathBuf;
+
+    #[test]
+    fn read_drain_log_returns_lines_from_a_real_drain_file() {
+        // The real pi-rust/glm fragment (PR #23, 240.8s) is the integration
+        // fixture; reading it back should yield a non-empty line vector that
+        // round-trips through pr_review::extractor.
+        let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/pr_review/drain_pi_rust_glm_review.log");
+        let lines = read_drain_log(&Some(p));
+        assert!(!lines.is_empty(), "expected non-empty drain lines");
+        // The header lines survive (they survive the read; the extractor is
+        // responsible for skipping them via the `# ` heuristic).
+        assert!(
+            lines.iter().any(|l| l.starts_with("# agent: pr-reviewer")),
+            "header line should be present in the read"
+        );
+        // The JSON events are present and parseable.
+        let json_count = lines
+            .iter()
+            .filter(|l| {
+                !l.is_empty()
+                    && !l.starts_with("# ")
+                    && serde_json::from_str::<serde_json::Value>(l).is_ok()
+            })
+            .count();
+        assert!(
+            json_count > 10,
+            "expected >10 JSON events in the fragment, got {json_count}"
+        );
+    }
+
+    #[test]
+    fn read_drain_log_returns_empty_on_none_path() {
+        let lines = read_drain_log(&None);
+        assert!(lines.is_empty());
+    }
+
+    #[test]
+    fn read_drain_log_returns_empty_on_missing_file() {
+        let p = PathBuf::from("/tmp/definitely-does-not-exist-agents-fix-drain.log");
+        let lines = read_drain_log(&Some(p));
+        assert!(lines.is_empty());
+    }
+
+    #[test]
+    fn read_drain_log_round_trips_through_extractor() {
+        // The full integration proof: read the synthetic pi-rust-with-verdict
+        // fixture, hand it to pr_review::extractor, and assert the verdict
+        // anchors are present in the extracted text.
+        let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/pr_review/drain_pi_rust_glm_with_verdict.log");
+        let lines = read_drain_log(&Some(p));
+        let text = crate::pr_review::extractor::extract_final_assistant_text(
+            &lines,
+            "/home/alex/.local/bin/pi-rust",
+        )
+        .expect("extractor should return Some for a verdict-bearing stream");
+        assert!(text.contains("### Summary"));
+        assert!(text.contains("### Confidence Score: 5/5"));
+        assert!(text.contains("<sub>Last reviewed commit: 2a3b4c5 | Reviews (1)</sub>"));
     }
 }

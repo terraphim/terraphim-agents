@@ -341,6 +341,28 @@ impl AgentOrchestrator {
                 concurrency_permit: None,
                 commit_status_post: Some((head_sha.clone(), commit_status_context.to_string())),
                 output_tmp_path,
+                verdict_post: Some(crate::pr_review::poster::PrVerdictMeta {
+                    project: project.clone(),
+                    owner: self
+                        .config
+                        .gitea_owner_repo_for_project(&project)
+                        .map(|(o, _)| o)
+                        .unwrap_or_default(),
+                    repo: self
+                        .config
+                        .gitea_owner_repo_for_project(&project)
+                        .map(|(_, r)| r)
+                        .unwrap_or_default(),
+                    pr_number,
+                    head_sha: head_sha.clone(),
+                    head_short: head_sha.chars().take(7).collect(),
+                    author_login: req.author_login.clone(),
+                    title: req.title.clone(),
+                    diff_loc: req.diff_loc as u64,
+                    cli_tool: def.cli_tool.clone(),
+                    agent_name: def.name.clone(),
+                    min_confidence: 5,
+                }),
             },
         );
 
@@ -546,6 +568,28 @@ impl AgentOrchestrator {
                 concurrency_permit: None,
                 commit_status_post: Some((head_sha.clone(), commit_status_context.to_string())),
                 output_tmp_path,
+                verdict_post: Some(crate::pr_review::poster::PrVerdictMeta {
+                    project: project.clone(),
+                    owner: self
+                        .config
+                        .gitea_owner_repo_for_project(&project)
+                        .map(|(o, _)| o)
+                        .unwrap_or_default(),
+                    repo: self
+                        .config
+                        .gitea_owner_repo_for_project(&project)
+                        .map(|(_, r)| r)
+                        .unwrap_or_default(),
+                    pr_number,
+                    head_sha: head_sha.clone(),
+                    head_short: head_sha.chars().take(7).collect(),
+                    author_login: req.author_login.clone(),
+                    title: req.title.clone(),
+                    diff_loc: req.diff_loc as u64,
+                    cli_tool: def.cli_tool.clone(),
+                    agent_name: def.name.clone(),
+                    min_confidence: 5,
+                }),
             },
         );
 
@@ -884,6 +928,7 @@ impl AgentOrchestrator {
                 concurrency_permit: None,
                 commit_status_post: Some((after_sha.clone(), "adf/build".to_string())),
                 output_tmp_path,
+                verdict_post: None,
             },
         );
 
