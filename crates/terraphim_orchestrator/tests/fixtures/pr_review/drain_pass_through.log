@@ -1,0 +1,20 @@
+# agent: pr-reviewer
+# exit_code: Some(0)
+# exit_class: success
+# wall_time: 12.4s
+# model: claude/claude-sonnet-4-5
+# cli_tool: /home/alex/.local/bin/claude
+# note: --output-format text (no JSON envelope)
+### Summary
+
+A small README tweak.
+
+### Confidence Score: 5/5
+
+No code touched, just a typo fix in the Quickstart.
+
+### Inline Findings
+
+**P2 README.md, line 42**: "recieved" -> "received"
+
+<sub>Last reviewed commit: 2ef451d | Reviews (1)</sub>

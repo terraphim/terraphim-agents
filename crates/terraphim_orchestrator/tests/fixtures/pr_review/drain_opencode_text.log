@@ -1,0 +1,11 @@
+# agent: pr-reviewer
+# exit_code: Some(0)
+# exit_class: success
+# wall_time: 145.0s
+# model: opencode/kimi-for-coding/k2p5
+{"type":"step_start","stepId":1}
+{"type":"text","part":{"text":"### Summary\n\nRemoves the four openai/* provider registrations and gates probe behind is_allowed_provider."}}
+{"type":"text","part":{"text":"\n\n### Confidence Score: 5/5\n\nNo regressions; the new test c1_bypass_tests.rs pins the behaviour."}}
+{"type":"text","part":{"text":"\n\n### Inline Findings\n\n**P2 adf.rs, line 212**: redundant tracing::warn — the inner is_allowed_provider already logs. Drop the outer."}}
+{"type":"text","part":{"text":"\n\n<sub>Last reviewed commit: c6d8567 | Reviews (1)</sub>\n"}}
+{"type":"step_finish","stepId":1}
