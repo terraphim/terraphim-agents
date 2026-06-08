@@ -7,7 +7,7 @@
 //! reconcile arm) derives the `adf/<reviewer>` commit status from the
 //! returned `VerdictPostOutcome` — a no-parseable-verdict run is NOT green.
 //!
-//! Idempotency is per-(project, pr_number, head_sha): we list existing
+//! Idempotency is per-(project, pr_number, headsha): we list existing
 //! comments by the `pr-reviewer` token and skip posting if a comment with
 //! the same footer already exists. The `Reviews (N)` suffix is incremented
 //! on a fresh head so the remediation loop's re-score produces a distinct
@@ -17,9 +17,10 @@
 //! and the call site is wired to the existing axum fake-Gitea harness in
 //! `tests/remediation_tests.rs`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 
 use crate::output_poster::OutputPoster;
 use crate::pr_review::extractor;
@@ -43,13 +44,10 @@ pub struct PrVerdictMeta {
     /// First 7 hex characters of the head SHA (for the footer + idempotency).
     pub head_short: String,
     /// Author login (recorded in the body for context).
-    #[allow(dead_code)]
     pub author_login: String,
     /// PR title (recorded in the body for context).
-    #[allow(dead_code)]
     pub title: String,
     /// Reported diff size in LOC.
-    #[allow(dead_code)]
     pub diff_loc: u64,
     /// CLI tool the agent ran under (used to dispatch the extractor).
     pub cli_tool: String,
@@ -125,25 +123,44 @@ pub async fn post_verdict_from_drain(
         };
     }
 
-    // 3. Idempotency: list existing comments by the `pr-reviewer` token and
-    //    check for a comment whose footer already carries the same head
-    //    short hash. If so, the verdict already stands — return
-    //    AlreadyPresent and the caller treats the run as success.
-    if let Some(existing) = find_existing_verdict_for_head(output_poster, pr_meta).await {
+    // 3+4. List the existing comments ONCE and do both the idempotency
+    //    check and the Reviews (N) count on the same Vec. The two helpers
+    //    are folded into a single fetch so we don't make 2x the network
+    //    calls to Gitea for the same list.
+    let tracker = output_poster.tracker_for(&pr_meta.project, "pr-reviewer");
+    let footer_marker = format!("Last reviewed commit: {}", pr_meta.head_short);
+    let comments = match tracker {
+        Some(t) => match t.fetch_comments(pr_meta.pr_number, None).await {
+            Ok(c) => c,
+            Err(e) => {
+                warn!(
+                    pr = pr_meta.pr_number,
+                    project = %pr_meta.project,
+                    error = %e,
+                    "idempotency list failed; treating as fresh post (caller may re-run)"
+                );
+                Vec::new()
+            }
+        },
+        None => Vec::new(),
+    };
+
+    // 3. Idempotency: skip posting if a comment for the same head SHA
+    //    already exists.
+    if let Some(existing) = comments.iter().find(|c| c.body.contains(&footer_marker)) {
         return VerdictPostOutcome::AlreadyPresent {
-            existing_comment_id: existing,
+            existing_comment_id: existing.id,
         };
     }
 
     // 4. Determine the `Reviews (N)` counter for the body footer. N is the
-    //    count of existing comments on this PR whose footer starts with
-    //    "Last reviewed commit: <head_short>" — strictly per head, so a
-    //    re-gated PR with a new head produces a fresh N=1, while multiple
-    //    dispatches on the same head (the #2285 retry guard) see N grow
-    //    but trip the idempotency check on the third arm.
-    let reviews_n = count_existing_reviews_for_head(output_poster, pr_meta)
-        .await
-        .saturating_add(1);
+    //    count of existing comments on this PR whose footer carries the
+    //    same head short hash, plus one for the post we are about to make.
+    let reviews_n = comments
+        .iter()
+        .filter(|c| c.body.contains(&footer_marker))
+        .count() as u32
+        + 1;
 
     // 5. Render the verdict body. The model is told (Step 1) to emit
     //    exactly the four anchors. We wrap the extracted text in a body
@@ -152,17 +169,29 @@ pub async fn post_verdict_from_drain(
     //
     //    The model may have emitted the anchors in any order; the wrapper
     //    here ensures the body is well-formed even if the model only
-    //    produced free-form text.
-    let body = render_verdict_body(trimmed, &pr_meta.head_short, reviews_n);
+    //    produced free-form text. The PR's title, author, and diff LOC
+    //    are surfaced under Summary as context for downstream readers.
+    let body = render_verdict_body(
+        trimmed,
+        &pr_meta.head_short,
+        reviews_n,
+        &pr_meta.title,
+        &pr_meta.author_login,
+        pr_meta.diff_loc,
+    );
 
     // 6. Sanity-check the body before posting. If parse_verdict rejects
-    //    it, we do NOT post a fake verdict — the caller will set
-    //    `adf/<reviewer> = failure`.
-    if parse_verdict(&body, 0).is_err() {
-        return VerdictPostOutcome::NoParseableVerdict {
-            reason: "rendered body failed parse_verdict",
-        };
-    }
+    //    it, we do NOT post a fake verdict -- the caller will set
+    //    `adf/<reviewer> = failure`. The parsed confidence is kept so
+    //    we can surface it on the Posted outcome.
+    let confidence = match parse_verdict(&body, 0) {
+        Ok(v) => v.confidence,
+        Err(_) => {
+            return VerdictPostOutcome::NoParseableVerdict {
+                reason: "rendered body failed parse_verdict",
+            };
+        }
+    };
 
     // 7. Post the comment under the `pr-reviewer` login so
     //    `is_pr_reviewer_comment` recognises it by both the footer
@@ -172,24 +201,10 @@ pub async fn post_verdict_from_drain(
         .post_raw_as_agent_for_project(&pr_meta.project, "pr-reviewer", pr_meta.pr_number, &body)
         .await
     {
-        Ok(()) => {
-            // We do not have the comment_id from the existing API
-            // (post_raw_as_agent_for_project returns Result<(), String>).
-            // The design's outcome enum carries a comment_id; we use 0 as
-            // a sentinel for "post succeeded, id not surfaced" — callers
-            // rely on the variant, not the id, to drive the status decision.
-            // A future iteration can extend the OutputPoster API to
-            // surface the id (TODO tracked separately).
-            VerdictPostOutcome::Posted {
-                comment_id: 0,
-                confidence: 0, // The exact confidence is in the body; callers
-                               // use pr_meta.min_confidence to gate the green/success
-                               // decision. Surfacing the parsed confidence here would
-                               // require extending the outcome to carry it through; the
-                               // design's id-only outcome is enough for the status
-                               // decision today.
-            }
-        }
+        Ok(comment_id) => VerdictPostOutcome::Posted {
+            comment_id,
+            confidence,
+        },
         Err(e) => VerdictPostOutcome::NoDrain {
             reason: format!("post_raw_as_agent_for_project failed: {e}"),
         },
@@ -202,10 +217,17 @@ pub async fn post_verdict_from_drain(
 ///
 /// The extracted text is placed under `### Summary`. If the extracted text
 /// already contains the four anchors (the well-formed case), we keep it
-/// as-is and only append the canonical footer — avoiding a double-wrap
+/// as-is and only append the canonical footer -- avoiding a double-wrap
 /// that would confuse the parse. The `is_already_well_formed` check
 /// anchors on the four heading markers.
-fn render_verdict_body(extracted: &str, head_short: &str, reviews_n: u32) -> String {
+fn render_verdict_body(
+    extracted: &str,
+    head_short: &str,
+    reviews_n: u32,
+    title: &str,
+    author_login: &str,
+    diff_loc: u64,
+) -> String {
     let canonical_footer = format!(
         "<sub>Last reviewed commit: {head_short} | Reviews ({n})</sub>",
         n = reviews_n
@@ -232,8 +254,14 @@ fn render_verdict_body(extracted: &str, head_short: &str, reviews_n: u32) -> Str
     let confidence_line = extract_confidence_line(extracted)
         .unwrap_or_else(|| "### Confidence Score: 3/5".to_string());
 
+    // The PR context line is surfaced in the body so downstream readers
+    // (humans and the evaluate_pr_verdict footer-anchor path) can see
+    // which PR the review covers without scrolling to the Gitea page.
+    let context_line = format!("_PR_: {title} _(by {author_login}, {diff_loc} LOC)_");
+
     format!(
-        "### Summary\n\n{extracted}\n\n{confidence_line}\n\n### Inline Findings\n\n{footer}",
+        "### Summary\n\n{context_line}\n\n{extracted}\n\n{confidence_line}\n\n### Inline Findings\n\n{footer}",
+        context_line = context_line,
         confidence_line = confidence_line,
         footer = canonical_footer
     )
@@ -282,67 +310,29 @@ fn extract_confidence_line(extracted: &str) -> Option<String> {
     None
 }
 
-/// List existing comments for the given (owner, repo, pr) and return the
-/// first comment id whose body carries `Last reviewed commit: <head_short>`.
-/// Returns `None` if no such comment exists OR if the comment listing
-/// fails (we degrade to a no-op idempotency check rather than blocking
-/// the post on a list-comment error).
-async fn find_existing_verdict_for_head(
-    output_poster: &OutputPoster,
-    pr_meta: &PrVerdictMeta,
-) -> Option<u64> {
-    let tracker = output_poster.tracker_for(&pr_meta.project, "pr-reviewer")?;
-    let footer_marker = format!("Last reviewed commit: {}", pr_meta.head_short);
-    let comments = tracker.fetch_comments(pr_meta.pr_number, None).await.ok()?;
-    for c in comments {
-        if c.body.contains(&footer_marker) {
-            return Some(c.id);
-        }
-    }
-    None
-}
-
-/// Count existing comments for the given (owner, repo, pr) whose footer
-/// carries `Last reviewed commit: <head_short>`. Used to compute the next
-/// `Reviews (N)` counter. Returns 0 on list error.
-async fn count_existing_reviews_for_head(
-    output_poster: &OutputPoster,
-    pr_meta: &PrVerdictMeta,
-) -> u32 {
-    let Some(tracker) = output_poster.tracker_for(&pr_meta.project, "pr-reviewer") else {
-        return 0;
-    };
-    let footer_marker = format!("Last reviewed commit: {}", pr_meta.head_short);
-    let Ok(comments) = tracker.fetch_comments(pr_meta.pr_number, None).await else {
-        return 0;
-    };
-    let mut n: u32 = 0;
-    for c in comments {
-        if c.body.contains(&footer_marker) {
-            n = n.saturating_add(1);
-        }
-    }
-    n
-}
-
-// The helper that strips the existing footer is unused on the well-formed
-// path; suppress the dead_code warning by re-exporting a no-op used in
-// tests.
-#[allow(dead_code)]
-fn _path_marker(_p: &PathBuf) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn render_verdict_body_wraps_free_form_text_under_summary() {
-        let body = render_verdict_body("A short review.", "abc1234", 1);
+        let body = render_verdict_body(
+            "A short review.",
+            "abc1234",
+            1,
+            "Fix #1 dead-code",
+            "root",
+            500,
+        );
         assert!(body.contains("### Summary"));
         assert!(body.contains("A short review."));
         assert!(body.contains("### Confidence Score: 3/5"));
         assert!(body.contains("### Inline Findings"));
         assert!(body.contains("<sub>Last reviewed commit: abc1234 | Reviews (1)</sub>"));
+        // The PR context is surfaced in the wrapped body.
+        assert!(body.contains("Fix #1 dead-code"));
+        assert!(body.contains("root"));
+        assert!(body.contains("500 LOC"));
     }
 
     #[test]
@@ -364,7 +354,7 @@ A short review.
 
 <sub>Last reviewed commit: abc1234 | Reviews (2)</sub>
 ";
-        let body = render_verdict_body(extracted, "abc1234", 3);
+        let body = render_verdict_body(extracted, "abc1234", 3, "title", "root", 42);
         // The new footer has Reviews (3), not (2).
         assert!(body.contains("| Reviews (3)</sub>"));
         // The old footer is gone.
@@ -381,14 +371,14 @@ A short review.
         // heading; we should still surface a `### Confidence Score: N/5`
         // line in the rendered body.
         let extracted = "I read the diff. Confidence Score: 4/5. Looks fine.";
-        let body = render_verdict_body(extracted, "deadbee", 1);
+        let body = render_verdict_body(extracted, "deadbee", 1, "title", "root", 10);
         assert!(body.contains("### Confidence Score: 4/5"));
     }
 
     #[test]
     fn render_verdict_body_falls_back_to_default_confidence_when_unreadable() {
         // No confidence marker anywhere.
-        let body = render_verdict_body("Just a review.", "abc1234", 1);
+        let body = render_verdict_body("Just a review.", "abc1234", 1, "title", "root", 10);
         assert!(body.contains("### Confidence Score: 3/5"));
     }
 }

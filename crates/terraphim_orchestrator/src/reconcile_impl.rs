@@ -1127,25 +1127,6 @@ impl AgentOrchestrator {
                     )
                     .await;
                 }
-                let exit_success = status.success();
-                let state = if exit_success {
-                    terraphim_tracker::StatusState::Success
-                } else {
-                    terraphim_tracker::StatusState::Failure
-                };
-                let description = if exit_success {
-                    format!("{} passed", def.name)
-                } else {
-                    format!("{} failed (exit {})", def.name, status.code().unwrap_or(-1))
-                };
-                self.post_terminal_commit_status(
-                    head_sha,
-                    context,
-                    state,
-                    &description,
-                    def.project.as_deref(),
-                )
-                .await;
             }
 
             // Disarm worktree guard on success so it doesn't conflict with
