@@ -523,6 +523,12 @@ impl AgentOrchestrator {
         let mut quota_exits: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut exit_telemetry: Vec<(String, control_plane::telemetry::CompletionEvent)> =
             Vec::new();
+        // Per-exited-agent drain log paths, populated when the
+        // `output_tmp_path.take()` happens. The second loop uses this
+        // map to call the verdict poster with the actual drain file
+        // path (Refs #2301).
+        let mut drain_paths: std::collections::HashMap<(String, String), PathBuf> =
+            std::collections::HashMap::new();
         for (key, def, status) in &exited {
             let name = &key.1;
             let mut stdout_lines: Vec<String> = Vec::new();
@@ -538,6 +544,9 @@ impl AgentOrchestrator {
                     .or_else(|| managed.definition.model.clone())
                     .unwrap_or_default();
                 agent_tmp_path = managed.output_tmp_path.take();
+                if let Some(p) = agent_tmp_path.as_ref() {
+                    drain_paths.insert(key.clone(), p.clone());
+                }
 
                 // Lagged-tolerant drain of the broadcast receiver (Refs #2301).
                 // The receiver is not actively pumped during the run; over a
@@ -1023,16 +1032,101 @@ impl AgentOrchestrator {
         // Capture worktree_path before removing so we can commit + clean up.
         for (key, def, status) in exited {
             let name = key.1.clone();
-            let (worktree_path, commit_status_post) = {
+            let (worktree_path, commit_status_post, verdict_post) = {
                 let agent = self.active_agents.get(&key);
                 (
                     agent.and_then(|m| m.worktree_path.clone()),
                     agent.and_then(|m| m.commit_status_post.clone()),
+                    agent.and_then(|m| m.verdict_post.clone()),
                 )
             };
 
             // Post terminal commit status if this agent was dispatched with one.
+            // For pr_dispatch agents (pr-reviewer / pr-validator / pr-verifier)
+            // the `verdict_post` is set and the status is VERDICT-DERIVED
+            // (Refs #2301): we read the agent's drain .log, post a parseable
+            // verdict comment, and the `adf/<reviewer>` status reflects the
+            // verdict presence/absence, not the agent exit code. A
+            // no-parseable-verdict run is NOT green -- it posts `failure`.
             if let Some((ref head_sha, ref context)) = commit_status_post {
+                if let Some(meta) = verdict_post.as_ref() {
+                    // Verdict path. Resolve the drain path from the map
+                    // populated in the first loop; on a missing path
+                    // surface NoDrain -> StatusState::Error.
+                    let drain_path = drain_paths.get(&key).cloned();
+                    let (state, description) = if let (Some(poster), Some(drain)) =
+                        (self.output_poster.as_ref(), drain_path.as_ref())
+                    {
+                        let outcome =
+                            crate::pr_review::poster::post_verdict_from_drain(drain, meta, poster)
+                                .await;
+                        match outcome {
+                            crate::pr_review::poster::VerdictPostOutcome::Posted { .. } => (
+                                terraphim_tracker::StatusState::Success,
+                                format!("{} verdict posted", meta.agent_name),
+                            ),
+                            crate::pr_review::poster::VerdictPostOutcome::AlreadyPresent {
+                                ..
+                            } => (
+                                terraphim_tracker::StatusState::Success,
+                                format!("{} verdict already present for head", meta.agent_name),
+                            ),
+                            crate::pr_review::poster::VerdictPostOutcome::NoParseableVerdict {
+                                reason,
+                            } => (
+                                terraphim_tracker::StatusState::Failure,
+                                format!("{} no parseable verdict: {}", meta.agent_name, reason),
+                            ),
+                            crate::pr_review::poster::VerdictPostOutcome::NoDrain { reason } => (
+                                terraphim_tracker::StatusState::Error,
+                                format!("{} drain unreadable: {}", meta.agent_name, reason),
+                            ),
+                        }
+                    } else {
+                        // No output_poster or no drain path -- mark
+                        // the run as a verdict failure so the gate
+                        // is not falsely green.
+                        (
+                            terraphim_tracker::StatusState::Failure,
+                            format!(
+                                "{} verdict path unavailable (poster={}, drain={})",
+                                meta.agent_name,
+                                self.output_poster.is_some(),
+                                drain_path.is_some()
+                            ),
+                        )
+                    };
+                    self.post_terminal_commit_status(
+                        head_sha,
+                        context,
+                        state,
+                        &description,
+                        def.project.as_deref(),
+                    )
+                    .await;
+                } else {
+                    // Existing exit-code-derived path for non-pr_dispatch
+                    // agents (build-runner, etc.).
+                    let exit_success = status.success();
+                    let state = if exit_success {
+                        terraphim_tracker::StatusState::Success
+                    } else {
+                        terraphim_tracker::StatusState::Failure
+                    };
+                    let description = if exit_success {
+                        format!("{} passed", def.name)
+                    } else {
+                        format!("{} failed (exit {})", def.name, status.code().unwrap_or(-1))
+                    };
+                    self.post_terminal_commit_status(
+                        head_sha,
+                        context,
+                        state,
+                        &description,
+                        def.project.as_deref(),
+                    )
+                    .await;
+                }
                 let exit_success = status.success();
                 let state = if exit_success {
                     terraphim_tracker::StatusState::Success

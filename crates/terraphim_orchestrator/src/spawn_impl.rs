@@ -566,6 +566,7 @@ impl AgentOrchestrator {
                 concurrency_permit: permit,
                 commit_status_post: None,
                 output_tmp_path,
+                verdict_post: None,
             },
         );
 
