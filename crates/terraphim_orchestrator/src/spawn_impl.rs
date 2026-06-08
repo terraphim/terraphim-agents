@@ -563,7 +563,7 @@ impl AgentOrchestrator {
                 mention_chain_id: None,
                 mention_depth: None,
                 mention_parent_agent: None,
-                concurrency_permit: permit,
+                _concurrency_permit: permit,
                 commit_status_post: None,
                 output_tmp_path,
                 verdict_post: None,

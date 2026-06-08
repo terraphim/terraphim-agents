@@ -193,7 +193,6 @@ pub trait KnowledgeGraphAgentMatcher: Send + Sync {
 }
 
 /// Knowledge graph-based agent matcher implementation
-#[allow(dead_code)]
 pub struct TerraphimKnowledgeGraphMatcher {
     /// Knowledge graph automata
     automata: Arc<Automata>,
@@ -300,6 +299,23 @@ impl TerraphimKnowledgeGraphMatcher {
             return Ok(0.0);
         }
 
+        // Consult the performance cache when caching is enabled. The key is
+        // built from the (order-independent) concept sets so identical analyses
+        // are served from memory.
+        let cache_key = if self.config.enable_caching {
+            let mut task_sorted = task_concepts.to_vec();
+            task_sorted.sort();
+            let mut agent_sorted = agent_concepts.to_vec();
+            agent_sorted.sort();
+            let key = format!("{}|{}", task_sorted.join(","), agent_sorted.join(","));
+            if let Some(cached) = self.cache.read().await.get(&key) {
+                return Ok(*cached);
+            }
+            Some(key)
+        } else {
+            None
+        };
+
         let mut total_connectivity = 0.0;
         let mut connection_count = 0;
 
@@ -333,6 +349,11 @@ impl TerraphimKnowledgeGraphMatcher {
             "Connectivity analysis: {:.2} ({}/{} connections)",
             connectivity_score, total_connectivity as u32, connection_count
         );
+
+        // Store the result for subsequent identical analyses.
+        if let Some(key) = cache_key {
+            self.cache.write().await.insert(key, connectivity_score);
+        }
 
         Ok(connectivity_score)
     }
@@ -606,9 +627,24 @@ impl KnowledgeGraphAgentMatcher for TerraphimKnowledgeGraphMatcher {
             ]
             .concat();
 
-            let connectivity_score = self
+            let mut connectivity_score = self
                 .analyze_connectivity(&task_concepts, &agent_concepts)
                 .await?;
+
+            // If a dedicated role graph exists for the agent's primary role,
+            // use it to corroborate connectivity. This can only strengthen a
+            // match (the score is never reduced below the automata result).
+            if let Some(role_graph) = self.role_graphs.get(&agent.primary_role.role_id) {
+                let terms = task_concepts
+                    .iter()
+                    .chain(agent_concepts.iter())
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !terms.trim().is_empty() && role_graph.is_all_terms_connected_by_path(&terms) {
+                    connectivity_score = connectivity_score.max(1.0);
+                }
+            }
 
             // Calculate overall match score
             let match_score = capability_score * self.config.capability_weight

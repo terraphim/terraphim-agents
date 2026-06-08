@@ -41,9 +41,6 @@ pub struct OutputPoster {
     /// post against (e.g. compound review posts on legacy configs). In
     /// multi-project mode this stays `None` and callers must pass a project id.
     fallback_project: Option<String>,
-    /// Base URL retained for diagnostics.
-    #[allow(dead_code)]
-    base_url: String,
 }
 
 impl OutputPoster {
@@ -62,7 +59,6 @@ impl OutputPoster {
         Self {
             projects,
             fallback_project: Some(LEGACY_PROJECT_ID.to_string()),
-            base_url: config.base_url.clone(),
         }
     }
 
@@ -73,20 +69,17 @@ impl OutputPoster {
     /// [`OutputPoster::new`] against the top-level gitea config.
     pub fn from_orchestrator_config(config: &OrchestratorConfig) -> Option<Self> {
         let mut projects: HashMap<String, ProjectTrackers> = HashMap::new();
-        let mut base_url = String::new();
 
         // Per-project trackers.
         for project in &config.projects {
             let Some(gitea_cfg) = project.gitea.as_ref().or(config.gitea.as_ref()) else {
                 continue;
             };
-            base_url = gitea_cfg.base_url.clone();
             projects.insert(project.id.clone(), build_project_trackers(gitea_cfg));
         }
 
         // Legacy fallback from top-level gitea block.
         let fallback_project = if let Some(ref top) = config.gitea {
-            base_url = top.base_url.clone();
             projects.insert(LEGACY_PROJECT_ID.to_string(), build_project_trackers(top));
             Some(LEGACY_PROJECT_ID.to_string())
         } else {
@@ -103,7 +96,6 @@ impl OutputPoster {
         Some(Self {
             projects,
             fallback_project,
-            base_url,
         })
     }
 

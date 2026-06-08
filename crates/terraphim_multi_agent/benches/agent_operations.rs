@@ -74,14 +74,6 @@ fn bench_command_processing(c: &mut Criterion) {
     }
 }
 
-/// Benchmark agent registry operations (DISABLED during migration)
-#[allow(dead_code)]
-fn _bench_registry_operations(_c: &mut Criterion) {
-    // TODO: Migrate to KnowledgeGraphAgentRegistry
-    // This benchmark is temporarily disabled during the registry migration.
-    // Re-enable after implementing KnowledgeGraphAgentRegistry benchmarks.
-}
-
 /// Benchmark memory operations
 fn bench_memory_operations(c: &mut Criterion) {
     let rt = Runtime::new().unwrap();
@@ -347,7 +339,6 @@ criterion_group!(
     bench_agent_creation,
     bench_agent_initialization,
     bench_command_processing,
-    // bench_registry_operations, // TODO: Re-enable after KG registry migration
     bench_memory_operations,
     bench_batch_operations,
     bench_concurrent_operations,

@@ -16,10 +16,8 @@ use crate::{Goal, GoalAlignmentResult, GoalId};
 /// Knowledge graph-based goal analysis and alignment
 pub struct KnowledgeGraphGoalAnalyzer {
     /// Role graph for role-based goal propagation
-    #[allow(dead_code)]
     role_graph: Arc<RoleGraph>,
     /// Configuration for automata-based analysis
-    #[allow(dead_code)]
     automata_config: AutomataConfig,
     /// Cached analysis results for performance
     analysis_cache: Arc<tokio::sync::RwLock<HashMap<String, AnalysisResult>>>,
@@ -410,6 +408,15 @@ impl KnowledgeGraphGoalAnalyzer {
             goal.knowledge_context.keywords.join(" ")
         );
 
+        // Honour the configured context window: only the leading portion of the
+        // text (up to `context_window` characters) is scanned for concepts.
+        let scan_end = text
+            .char_indices()
+            .nth(self.automata_config.context_window)
+            .map(|(idx, _)| idx)
+            .unwrap_or(text.len());
+        let text = &text[..scan_end];
+
         // Temporary fallback: simple word extraction until we integrate thesaurus
         let mut concepts = HashSet::new();
         let words: Vec<&str> = text.split_whitespace().collect();
@@ -583,14 +590,12 @@ impl KnowledgeGraphGoalAnalyzer {
             });
         }
 
-        // TODO: Re-implement connectivity check with new terraphim_automata API
-        // is_all_terms_connected_by_path no longer exists
-        // let all_connected = is_all_terms_connected_by_path(concepts).map_err(|e| {
-        //     GoalAlignmentError::KnowledgeGraphError(format!("Failed to check connectivity: {}", e))
-        // })?;
-
-        // Temporary fallback: assume concepts are connected
-        let all_connected = true;
+        // Use the role graph to check whether the goal's concepts are connected
+        // by a path. The free `is_all_terms_connected_by_path` function was
+        // removed during the extraction, but `RoleGraph` exposes the same check.
+        let all_connected = self
+            .role_graph
+            .is_all_terms_connected_by_path(&concepts.join(" "));
 
         // For now, create a simplified connectivity result
         let connectivity_result = ConnectivityResult {

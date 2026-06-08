@@ -1414,7 +1414,6 @@ mod tests {
     }
 
     #[cfg(not(target_os = "linux"))]
-    #[allow(dead_code)]
     unsafe fn libc_getuid() -> u32 {
         // Non-Linux fallback that never claims root, so the runtime
         // gate above always skips. The `#[cfg_attr(ignore)]` on the

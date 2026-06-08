@@ -338,7 +338,7 @@ impl AgentOrchestrator {
                 mention_chain_id: None,
                 mention_depth: None,
                 mention_parent_agent: None,
-                concurrency_permit: None,
+                _concurrency_permit: None,
                 commit_status_post: Some((head_sha.clone(), commit_status_context.to_string())),
                 output_tmp_path,
                 verdict_post: Some(crate::pr_review::poster::PrVerdictMeta {
@@ -565,7 +565,7 @@ impl AgentOrchestrator {
                 mention_chain_id: None,
                 mention_depth: None,
                 mention_parent_agent: None,
-                concurrency_permit: None,
+                _concurrency_permit: None,
                 commit_status_post: Some((head_sha.clone(), commit_status_context.to_string())),
                 output_tmp_path,
                 verdict_post: Some(crate::pr_review::poster::PrVerdictMeta {
@@ -925,7 +925,7 @@ impl AgentOrchestrator {
                 mention_chain_id: None,
                 mention_depth: None,
                 mention_parent_agent: None,
-                concurrency_permit: None,
+                _concurrency_permit: None,
                 commit_status_post: Some((after_sha.clone(), "adf/build".to_string())),
                 output_tmp_path,
                 verdict_post: None,

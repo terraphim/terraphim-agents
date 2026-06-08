@@ -8,10 +8,12 @@ use tracing::{debug, info};
 use super::models::*;
 
 #[derive(Debug)]
-#[allow(dead_code)]
 pub struct DirectSessionAdapter {
     sessions: Arc<RwLock<HashMap<String, SessionHandle>>>,
-    data_dir: PathBuf,
+    /// Directory where session data would be persisted. Retained from the
+    /// constructor contract; this adapter currently operates over the fcctl
+    /// HTTP API and does not yet write to disk.
+    _data_dir: PathBuf,
     fcctl_api_url: String,
 }
 
@@ -22,7 +24,6 @@ struct SessionHandle {
     agent_id: String,
     created_at: chrono::DateTime<chrono::Utc>,
     command_count: usize,
-    #[allow(dead_code)]
     http_client: reqwest::Client,
 }
 
@@ -30,7 +31,7 @@ impl DirectSessionAdapter {
     pub fn new(data_dir: PathBuf, fcctl_api_url: String) -> Self {
         Self {
             sessions: Arc::new(RwLock::new(HashMap::new())),
-            data_dir,
+            _data_dir: data_dir,
             fcctl_api_url,
         }
     }

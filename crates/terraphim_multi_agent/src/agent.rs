@@ -294,10 +294,6 @@ impl TerraphimAgent {
 
     /// Initialize the agent and load any persisted state
     pub async fn initialize(&self) -> MultiAgentResult<()> {
-        // Try to load existing state from persistence
-        // TODO: Implement proper state loading with interior mutability
-        // self.load_state().await?;
-
         // Set up system context
         self.setup_system_context().await?;
 
@@ -479,54 +475,6 @@ impl TerraphimAgent {
             .map_err(|e| MultiAgentError::PersistenceError(e.to_string()))?;
 
         log::debug!("Saved state for agent {}", self.agent_id);
-        Ok(())
-    }
-
-    /// Load agent state from persistence
-    #[allow(dead_code)]
-    async fn load_state(&self) -> MultiAgentResult<()> {
-        let key = format!("agent_state:{}", self.agent_id);
-
-        match self.persistence.fastest_op.read(&key).await {
-            Ok(data) => {
-                let state: AgentState = serde_json::from_slice(&data.to_vec())
-                    .map_err(MultiAgentError::SerializationError)?;
-
-                // Restore state
-                // TODO: Implement proper state loading with interior mutability
-                // self.goals = state.goals;
-                *self.status.write().await = state.status;
-                // self.created_at = state.created_at;
-                *self.last_active.write().await = state.last_active;
-
-                // Restore evolution components
-                {
-                    let _memory = self.memory.write().await;
-                    // TODO: Implement state restoration
-                    // *memory = VersionedMemory::from_snapshot(state.memory_snapshot);
-                }
-                {
-                    let _tasks = self.tasks.write().await;
-                    // TODO: Implement state restoration
-                    // *tasks = VersionedTaskList::from_state(state.tasks_snapshot);
-                }
-                {
-                    let _lessons = self.lessons.write().await;
-                    // TODO: Implement state restoration
-                    // *lessons = VersionedLessons::from_lessons(state.lessons_snapshot);
-                }
-
-                log::info!("Loaded existing state for agent {}", self.agent_id);
-            }
-            Err(ref e) => {
-                log::info!(
-                    "No existing state found for agent {} ({})",
-                    self.agent_id,
-                    e
-                );
-            }
-        }
-
         Ok(())
     }
 

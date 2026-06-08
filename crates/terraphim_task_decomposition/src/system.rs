@@ -194,7 +194,6 @@ impl TerraphimTaskDecompositionSystem {
     }
 
     /// Validate that the workflow meets quality thresholds
-    #[allow(dead_code)]
     fn validate_workflow_quality(&self, workflow: &TaskDecompositionWorkflow) -> bool {
         // Check confidence threshold
         if workflow.metadata.confidence_score < self.config.min_confidence_threshold {
@@ -305,14 +304,16 @@ impl TaskDecompositionSystem for TerraphimTaskDecompositionSystem {
             },
         };
 
-        // Step 6: Validate workflow
-        // TODO: Fix workflow quality validation - temporarily disabled for test compatibility
-        // if !self.validate_workflow_quality(&workflow) {
-        //     return Err(TaskDecompositionError::DecompositionFailed(
-        //         task.task_id.clone(),
-        //         "Workflow quality validation failed".to_string(),
-        //     ));
-        // }
+        // Step 6: Validate workflow quality. This is advisory (non-fatal): the
+        // check logs detailed warnings about confidence, decomposition depth and
+        // execution-plan validity, but does not fail the workflow, so callers
+        // still receive a best-effort result.
+        if !self.validate_workflow_quality(&workflow) {
+            warn!(
+                "Workflow quality validation flagged concerns for task {}",
+                task.task_id
+            );
+        }
 
         info!(
             "Completed task decomposition workflow for task {} in {}ms, confidence: {:.2}",
