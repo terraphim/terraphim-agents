@@ -778,18 +778,17 @@ impl AgentOrchestrator {
                 let canonical = provider_budget::canonical_quota_key(provider);
                 let already_recorded_by_quota =
                     quota_provider_recorded.as_deref() == Some(canonical);
-                match record.exit_class {
-                    ExitClass::ModelError | ExitClass::RateLimit =>
-                    {
-                        #[allow(clippy::collapsible_match)]
-                        if !already_recorded_by_quota {
-                            self.provider_health.record_failure(canonical);
-                        }
+                // Gitea terraphim-ai#2275: ModelError (now produced by an empty
+                // non-zero exit) and RateLimit fail over; EmptySuccess (exit 0,
+                // no output) is neutral and must NOT credit provider health.
+                match provider_health_effect(record.exit_class, already_recorded_by_quota) {
+                    ProviderHealthEffect::Failure => {
+                        self.provider_health.record_failure(canonical);
                     }
-                    ExitClass::Success | ExitClass::EmptySuccess => {
+                    ProviderHealthEffect::Success => {
                         self.provider_health.record_success(canonical);
                     }
-                    _ => {} // Other exit classes don't affect provider health
+                    ProviderHealthEffect::Neutral => {}
                 }
 
                 // issue #7: per-provider stderr-signature classification. This
@@ -1451,6 +1450,49 @@ fn dispatch_is_read_only(commit_status_post: &Option<(String, String)>) -> bool 
     commit_status_post.is_some()
 }
 
+/// The effect an agent exit class has on the provider-health circuit breaker
+/// (Gitea terraphim-ai#2275). Extracted as a pure decision so the reconcile arm
+/// and its tests share one source of truth without mocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProviderHealthEffect {
+    /// Record a provider failure (trips the breaker / fails over).
+    Failure,
+    /// Record a provider success (credits health).
+    Success,
+    /// Leave breaker state unchanged.
+    Neutral,
+}
+
+/// Map an exit class to its provider-health effect.
+///
+/// `already_recorded_by_quota` is `true` when the dedicated rate-limit path has
+/// already recorded a failure for this provider on the same run, so the breaker
+/// is not double-penalised.
+///
+/// Key #2275 behaviour:
+/// - `ModelError` (now produced by an empty non-zero exit) and `RateLimit` fail
+///   over.
+/// - `EmptySuccess` (exit 0, no output) is **neutral**: an empty exit-0 must
+///   not credit provider health.
+/// - `Success` credits health; every other class is neutral.
+pub(crate) fn provider_health_effect(
+    exit_class: ExitClass,
+    already_recorded_by_quota: bool,
+) -> ProviderHealthEffect {
+    match exit_class {
+        ExitClass::ModelError | ExitClass::RateLimit => {
+            if already_recorded_by_quota {
+                ProviderHealthEffect::Neutral
+            } else {
+                ProviderHealthEffect::Failure
+            }
+        }
+        ExitClass::Success => ProviderHealthEffect::Success,
+        ExitClass::EmptySuccess => ProviderHealthEffect::Neutral,
+        _ => ProviderHealthEffect::Neutral,
+    }
+}
+
 #[cfg(test)]
 mod auto_commit_gate_tests {
     use super::dispatch_is_read_only;
@@ -1467,5 +1509,116 @@ mod auto_commit_gate_tests {
         // Code-writing agents (implementation-swarm) post no commit status.
         let implementation: Option<(String, String)> = None;
         assert!(!dispatch_is_read_only(&implementation));
+    }
+}
+
+#[cfg(test)]
+mod provider_health_effect_tests {
+    //! Gitea terraphim-ai#2275: empty/short-exit failover. These tests drive
+    //! the REAL `ExitClassifier` and the REAL `ProviderHealthMap` through the
+    //! shared `provider_health_effect` decision the reconcile arm uses -- no
+    //! mocks: the same classifier the orchestrator builds, the same circuit
+    //! breaker.
+
+    use std::time::Duration;
+
+    use super::{ProviderHealthEffect, provider_health_effect};
+    use crate::agent_run_record::{ExitClass, ExitClassifier};
+    use crate::provider_budget;
+    use crate::provider_probe::ProviderHealthMap;
+
+    /// A reviewer that exits non-zero with empty captured output classifies as
+    /// ModelError and, fed through the reconcile arm's decision, records a
+    /// provider FAILURE (failover) -- never a success.
+    #[test]
+    fn empty_nonzero_reviewer_exit_records_provider_failure() {
+        let classifier = ExitClassifier::new();
+        // The live fingerprint: non-zero exit, nothing captured on either stream.
+        let classification = classifier.classify(Some(1), &[], &[]);
+        assert_eq!(
+            classification.exit_class,
+            ExitClass::ModelError,
+            "empty non-zero exit must classify as a provider fault"
+        );
+
+        let effect = provider_health_effect(classification.exit_class, false);
+        assert_eq!(
+            effect,
+            ProviderHealthEffect::Failure,
+            "ModelError must fail over, not credit health"
+        );
+
+        // Apply the real effect to a real circuit breaker (threshold 5). Drive
+        // the provider over the failure threshold via the same record_failure
+        // the reconcile arm calls, and assert the breaker opens (failover).
+        let canonical = provider_budget::canonical_quota_key("anthropic");
+        let mut health = ProviderHealthMap::new(Duration::from_secs(300));
+        assert!(health.is_healthy(canonical), "starts healthy");
+        for _ in 0..5 {
+            match provider_health_effect(classification.exit_class, false) {
+                ProviderHealthEffect::Failure => health.record_failure(canonical),
+                ProviderHealthEffect::Success => health.record_success(canonical),
+                ProviderHealthEffect::Neutral => {}
+            }
+        }
+        assert!(
+            !health.is_healthy(canonical),
+            "repeated empty non-zero reviewer exits must open the provider breaker (failover)"
+        );
+    }
+
+    /// An exit-0 reviewer with empty output (EmptySuccess) is NEUTRAL: it must
+    /// not credit provider health, so it can never mask an unhealthy provider.
+    #[test]
+    fn empty_success_exit_is_neutral_for_provider_health() {
+        let classifier = ExitClassifier::new();
+        let classification = classifier.classify(Some(0), &[], &[]);
+        assert_eq!(classification.exit_class, ExitClass::EmptySuccess);
+
+        assert_eq!(
+            provider_health_effect(classification.exit_class, false),
+            ProviderHealthEffect::Neutral,
+            "EmptySuccess must not credit provider health"
+        );
+
+        // A provider already pushed unhealthy must NOT be revived by an
+        // EmptySuccess exit (it records nothing).
+        let canonical = provider_budget::canonical_quota_key("anthropic");
+        let mut health = ProviderHealthMap::new(Duration::from_secs(300));
+        for _ in 0..5 {
+            health.record_failure(canonical);
+        }
+        assert!(!health.is_healthy(canonical));
+        // EmptySuccess => Neutral => no record_success call.
+        if provider_health_effect(classification.exit_class, false) == ProviderHealthEffect::Success
+        {
+            health.record_success(canonical);
+        }
+        assert!(
+            !health.is_healthy(canonical),
+            "an empty exit-0 must not credit health and revive an unhealthy provider"
+        );
+    }
+
+    /// A genuine success (exit 0 with output) still credits health.
+    #[test]
+    fn success_with_output_credits_provider_health() {
+        let classifier = ExitClassifier::new();
+        let classification = classifier.classify(Some(0), &["review complete".to_string()], &[]);
+        assert_eq!(classification.exit_class, ExitClass::Success);
+        assert_eq!(
+            provider_health_effect(classification.exit_class, false),
+            ProviderHealthEffect::Success
+        );
+    }
+
+    /// When the dedicated quota path already recorded a failure for this
+    /// provider, the breaker arm is neutral to avoid double-penalising.
+    #[test]
+    fn model_error_already_recorded_by_quota_is_neutral() {
+        assert_eq!(
+            provider_health_effect(ExitClass::ModelError, true),
+            ProviderHealthEffect::Neutral
+        );
     }
 }

@@ -270,6 +270,12 @@ const EXIT_CLASS_PATTERNS: &[PatternDef] = &[
             "throttled",
             "hit your limit",
             "you've hit your limit",
+            // Live Claude-subscription quota message (Gitea terraphim-ai#2275):
+            // "You've hit your Sonnet limit - resets 2am ...". The "Sonnet"
+            // token sits between "hit your" and "limit", so the generic
+            // "hit your limit" pattern does not catch it; match it explicitly.
+            "sonnet limit",
+            "opus limit",
             "plan limit",
             "tier limit",
             "usage cap",
@@ -456,7 +462,25 @@ impl ExitClassifier {
             return classification;
         }
 
-        // No patterns matched, non-zero exit
+        // No patterns matched, non-zero exit.
+        // Empty captured output on a non-zero exit is the fingerprint of a
+        // provider that died before flushing (e.g. a subscription quota hit
+        // mid-stream) or of an output-capture gap. Treat it as a provider
+        // fault (ModelError) -- NOT Unknown -- so reconcile fails over to the
+        // next tier instead of silently dropping the run (Gitea
+        // terraphim-ai#2275). confidence < 1.0 marks it inferred rather than
+        // pattern-matched. Pattern matches above (including the Sonnet
+        // rate-limit strings) already win for any non-empty input.
+        let no_output = stdout_lines.iter().all(|l| l.trim().is_empty())
+            && stderr_lines.iter().all(|l| l.trim().is_empty());
+        if no_output {
+            return ExitClassification {
+                exit_class: ExitClass::ModelError,
+                matched_patterns: vec![],
+                confidence: 0.5,
+            };
+        }
+
         ExitClassification {
             exit_class: ExitClass::Unknown,
             matched_patterns: vec![],
@@ -1022,6 +1046,51 @@ mod tests {
             &["rate limited: resets at 14:00 UTC".to_string()],
         );
         assert_eq!(result.exit_class, ExitClass::RateLimit);
+    }
+
+    // -- Gitea terraphim-ai#2275: empty/short-exit failover classification ---
+
+    /// Regression guard: a non-empty Sonnet-limit stderr still matches the
+    /// rate-limit patterns BEFORE the new empty-output fallthrough is reached.
+    #[test]
+    fn classify_sonnet_limit_stderr_is_rate_limit() {
+        let c = classifier();
+        let result = c.classify(
+            Some(1),
+            &[],
+            &["You've hit your Sonnet limit - resets 2am Europe/Berlin".to_string()],
+        );
+        assert_eq!(result.exit_class, ExitClass::RateLimit);
+        assert!(result.confidence > 0.0);
+    }
+
+    /// Empty captured output on a non-zero exit is now a provider fault
+    /// (ModelError @ 0.5), not Unknown, so reconcile fails over.
+    #[test]
+    fn classify_empty_nonzero_is_model_error() {
+        let c = classifier();
+        let result = c.classify(Some(1), &[], &[]);
+        assert_eq!(result.exit_class, ExitClass::ModelError);
+        assert_eq!(result.confidence, 0.5);
+        assert!(result.matched_patterns.is_empty());
+    }
+
+    /// Whitespace-only captured output on a non-zero exit is also treated as
+    /// empty -> ModelError (the `trim()` check).
+    #[test]
+    fn classify_whitespace_only_nonzero_is_model_error() {
+        let c = classifier();
+        let result = c.classify(Some(1), &["  ".to_string()], &["\t\n".to_string()]);
+        assert_eq!(result.exit_class, ExitClass::ModelError);
+        assert_eq!(result.confidence, 0.5);
+    }
+
+    /// Exit 0 with empty output stays EmptySuccess (unchanged by #2275).
+    #[test]
+    fn classify_empty_exit_zero_is_still_empty_success() {
+        let c = classifier();
+        let result = c.classify(Some(0), &[], &[]);
+        assert_eq!(result.exit_class, ExitClass::EmptySuccess);
     }
 
     #[tokio::test]

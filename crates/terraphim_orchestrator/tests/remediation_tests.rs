@@ -1264,3 +1264,103 @@ async fn restart_does_not_redispatch_attempted_revision() {
         "the attempt count accumulated across the restart (1 -> 2)"
     );
 }
+
+// -------------------------------------------------------------------------
+// Gitea terraphim-ai#2275: stale-verdict SHA-binding on the auto-merge path.
+// -------------------------------------------------------------------------
+
+/// The latest reviewer verdict's `Last reviewed commit:` footer is NOT a prefix
+/// of the PR head SHA: the review is stale. The poller must neither enqueue an
+/// AutoMerge nor dispatch a remediation trigger -- the head is treated as
+/// un-reviewed (`EvaluationOutcome::StaleReview`). A below-threshold verdict is
+/// used deliberately so that, were the staleness guard absent, the CONDITIONAL
+/// classification would otherwise dispatch remediation; the guard must pre-empt
+/// it. (Without the #2275 SHA-bind this would falsely merge/remediate.)
+#[tokio::test]
+async fn stale_verdict_does_not_auto_merge_or_remediate() {
+    let st = ServerState::default();
+    // Full 40-char head SHA `Y...`; the verdict footer below reviews a
+    // different short SHA `2ef451d8` which is NOT a prefix of the head.
+    let head = "abcd1234ef567890aabbccddeeff00112233445566";
+    let stale_footer = "2ef451d8";
+    assert!(
+        !head.starts_with(stale_footer),
+        "test precondition: footer must not prefix the head"
+    );
+    st.add_pr(
+        77,
+        PrRow {
+            author: "claude-code".into(),
+            head_sha: head.into(),
+            base_ref: "main".into(),
+            diff_loc: 42,
+            title: "Stale-review guard".into(),
+        },
+    );
+    // Below-threshold verdict (conf 3, one P1) whose footer reviews a stale SHA.
+    st.add_comment(
+        77,
+        PR_REVIEWER,
+        &verdict_body(3, 1, stale_footer),
+        "2026-01-02T00:00:00Z",
+    );
+    let base = start_server(st.clone()).await;
+
+    let mut orch = AgentOrchestrator::new(config_for(&base)).unwrap();
+    let tracker = gitea_tracker(&base);
+    poll(&mut orch, &tracker).await;
+
+    assert_eq!(
+        auto_merge_depth(&orch),
+        0,
+        "a stale verdict (footer SHA != head) must NOT enqueue AutoMerge"
+    );
+    assert!(
+        st.comments_containing(77, TRIGGER).is_empty(),
+        "a stale verdict must NOT dispatch a remediation trigger"
+    );
+    assert!(
+        !st.inner.lock().unwrap().merged.contains(&77),
+        "a stale verdict must NOT result in a merge"
+    );
+}
+
+/// Regression: a FRESH verdict whose footer short-SHA is a prefix of the head
+/// SHA passes the SHA-bind, so a clean GO verdict still enqueues AutoMerge. This
+/// guards against the #2275 staleness gate over-blocking the happy path.
+#[tokio::test]
+async fn fresh_verdict_enqueues_auto_merge() {
+    let st = ServerState::default();
+    let head = "2ef451d8aabbccddeeff00112233445566778899";
+    // Footer carries the short SHA prefix of the full head.
+    let footer = "2ef451d8";
+    assert!(head.starts_with(footer));
+    st.add_pr(
+        78,
+        PrRow {
+            author: "claude-code".into(),
+            head_sha: head.into(),
+            base_ref: "main".into(),
+            diff_loc: 42,
+            title: "Fresh-review happy path".into(),
+        },
+    );
+    // GO verdict: confidence 5/5, no P1 findings -> Merge.
+    st.add_comment(
+        78,
+        PR_REVIEWER,
+        &verdict_body(5, 0, footer),
+        "2026-01-02T00:00:00Z",
+    );
+    let base = start_server(st.clone()).await;
+
+    let mut orch = AgentOrchestrator::new(config_for(&base)).unwrap();
+    let tracker = gitea_tracker(&base);
+    poll(&mut orch, &tracker).await;
+
+    assert_eq!(
+        auto_merge_depth(&orch),
+        1,
+        "a fresh GO verdict whose footer prefix-matches the head must enqueue AutoMerge"
+    );
+}

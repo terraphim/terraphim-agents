@@ -279,6 +279,20 @@ impl AgentOrchestrator {
                         "reviewer comment failed to parse; skipping"
                     );
                 }
+                pr_poller::EvaluationOutcome::StaleReview { reviewed, head } => {
+                    // The latest verdict reviewed a prior SHA. Take no merge or
+                    // remediation action: the head is effectively un-reviewed
+                    // and awaits a fresh review (Gitea terraphim-ai#2275).
+                    // Terminal for this tick, like HumanReviewNeeded, but with a
+                    // distinct staleness reason carrying both SHAs for diagnosis.
+                    tracing::info!(
+                        project = %project_id,
+                        pr = pr.number,
+                        reviewed = %reviewed,
+                        head = %head,
+                        "PR verdict is stale (reviewed a prior SHA); awaiting fresh review"
+                    );
+                }
             }
         }
     }
