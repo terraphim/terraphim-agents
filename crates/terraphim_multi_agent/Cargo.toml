@@ -11,7 +11,6 @@ license = "MIT"
 # Restrict publishing to the private Terraphim registry (was `false`; the
 # polyrepo split (Gitea #1910) requires this crate on the terraphim registry,
 # but it must never go to crates.io).
-publish = ["terraphim"]
 readme = "../../README.md"
 
 [features]
@@ -48,15 +47,15 @@ tracing = { workspace = true }
 regex = "1.12"
 
 # Terraphim dependencies
-terraphim_types = { version = "1.20.2", registry = "terraphim" }
-terraphim_config = { version = "1.20.2",  features = ["openrouter"], registry = "terraphim" }
-terraphim_rolegraph = { version = "1.20.2", registry = "terraphim" }
-terraphim_automata = { version = "1.20.2", registry = "terraphim" }
-terraphim_persistence = { version = "1.20.2", registry = "terraphim" }
-terraphim_agent_evolution = { path = "../terraphim_agent_evolution", version = "1.20.2", registry = "terraphim" }
-terraphim_service = { version = "1.20.2", registry = "terraphim" }
-terraphim_agent_registry = { path = "../terraphim_agent_registry", version = "1.19.2", registry = "terraphim" }
-terraphim_usage = { version = "1.20.3", registry = "terraphim" }
+terraphim_types = { version = "1.20.2" }
+terraphim_config = { version = "1.20.2",  features = ["openrouter"] }
+terraphim_rolegraph = { version = "1.20.2" }
+terraphim_automata = { version = "1.20.2" }
+terraphim_persistence = { version = "1.20.2" }
+terraphim_agent_evolution = { path = "../terraphim_agent_evolution", version = "1.20.2" }
+terraphim_service = { version = "1.20.2" }
+terraphim_agent_registry = { path = "../terraphim_agent_registry", version = "1.19.2" }
+terraphim_usage = { version = "1.20.3" }
 
 # Firecracker VM dependencies (optional, feature-gated)
 # Note: fcctl-repl has its own workspace dependencies that may conflict
@@ -68,7 +67,7 @@ tempfile = { workspace = true }
 
 criterion = { version = "0.8", features = ["html_reports"] }
 # Enable test-utils for examples and benchmarks
-terraphim_multi_agent = {  path = ".", features = ["test-utils"], registry = "terraphim" }
+terraphim_multi_agent = {  path = ".", features = ["test-utils"] }
 
 [[bench]]
 name = "agent_operations"

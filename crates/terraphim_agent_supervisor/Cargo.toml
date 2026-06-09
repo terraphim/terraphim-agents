@@ -12,8 +12,8 @@ license = "Apache-2.0"
 readme = "../../README.md"
 
 [dependencies]
-terraphim_persistence = { version = "1.0.0", registry = "terraphim" }
-terraphim_types = { version = "1.0.0", registry = "terraphim" }
+terraphim_persistence = { version = "1.0.0" }
+terraphim_types = { version = "1.0.0" }
 
 # Core async runtime and utilities
 tokio = { workspace = true }

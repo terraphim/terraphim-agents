@@ -23,10 +23,10 @@ test-helpers = ["dep:tempfile"]
 
 [dependencies]
 # Terraphim internal crates
-terraphim_spawner = { version = "1.0.0", registry = "terraphim" }
-terraphim_router = { version = "1.0.0", registry = "terraphim" }
-terraphim_types = { version = "1.0.0", registry = "terraphim", features = ["kg-integration"] }
-terraphim_tracker = {  path = "../terraphim_tracker", version = "1.0.0", registry = "terraphim" }
+terraphim_spawner = { version = "1.0.0" }
+terraphim_router = { version = "1.0.0" }
+terraphim_types = { version = "1.0.0", features = ["kg-integration"] }
+terraphim_tracker = {  path = "../terraphim_tracker", version = "1.0.0" }
 
 # Core dependencies
 tokio = { workspace = true, features = ["full", "signal"] }
@@ -54,7 +54,7 @@ cron = "0.13"
 which = "5"
 
 # Command parsing via terraphim-automata
-terraphim_automata = { version = "1.19.2", registry = "terraphim" }
+terraphim_automata = { version = "1.19.2" }
 
 # Config parsing
 toml = "0.8"
@@ -77,10 +77,10 @@ anyhow = { workspace = true }
 
 # Persistence layer for shared learnings
 opendal = { version = "0.54", default-features = false }
-terraphim_persistence = { version = "1.4.10", features = ["sqlite"], registry = "terraphim" }
+terraphim_persistence = { version = "1.4.10", features = ["sqlite"] }
 
 # Agent evolution system (optional)
-terraphim_agent_evolution = {  path = "../terraphim_agent_evolution", version = "1.19.2", optional = true, registry = "terraphim" }
+terraphim_agent_evolution = {  path = "../terraphim_agent_evolution", version = "1.19.2", optional = true }
 
 # Quickwit integration (optional)
 reqwest = { workspace = true, optional = true }
