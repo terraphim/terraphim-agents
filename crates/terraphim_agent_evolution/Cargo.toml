@@ -31,8 +31,8 @@ uuid = { workspace = true, features = ["v4", "serde"] }
 
 
 # Terraphim dependencies
-terraphim_persistence = { version = "1.15.0", registry = "terraphim" }
-terraphim_types = { version = "1.15.0", registry = "terraphim" }
+terraphim_persistence = { version = "1.15.0" }
+terraphim_types = { version = "1.15.0" }
 
 [dev-dependencies]
 tokio-test = "0.4"
