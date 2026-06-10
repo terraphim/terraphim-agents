@@ -318,6 +318,7 @@ pub fn normalize_webhook_dispatch(
             pr_number,
             project,
             head_sha,
+            head_ref: _,
             author_login,
             title,
             diff_loc,

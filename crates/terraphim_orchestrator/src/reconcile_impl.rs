@@ -22,6 +22,8 @@ use crate::{
     parse_reset_time, project_control, provider_budget,
 };
 
+const DEFAULT_PR_GATE_TIMEOUT_SECS: u64 = 300;
+
 impl AgentOrchestrator {
     /// Periodic reconciliation: detect exits, check cron, evaluate drift, drain output.
     pub(crate) async fn reconcile_tick(&mut self) {
@@ -391,14 +393,15 @@ impl AgentOrchestrator {
         let mut timed_out: Vec<(String, String)> = Vec::new();
         for (key, managed) in &self.active_agents {
             let name = &key.1;
-            if let Some(max_secs) = managed.definition.max_cpu_seconds {
+            if let Some(max_secs) = effective_wall_timeout_secs(managed) {
                 let elapsed = managed.started_at.elapsed();
                 if elapsed > Duration::from_secs(max_secs) {
                     warn!(
                         agent = %name,
                         elapsed_secs = elapsed.as_secs(),
-                        max_cpu_seconds = max_secs,
-                        "AGENT EXCEEDED max_cpu_seconds: killing for fallback respawn"
+                        max_wall_seconds = max_secs,
+                        pr_gate = managed.gate_meta.is_some(),
+                        "AGENT EXCEEDED wall-clock limit: killing"
                     );
                     timed_out.push(key.clone());
                 }
@@ -407,12 +410,57 @@ impl AgentOrchestrator {
 
         for key in timed_out {
             let name = key.1.clone();
-            if let Some(managed) = self.active_agents.remove(&key) {
+            if let Some(mut managed) = self.active_agents.remove(&key) {
                 let def = managed.definition.clone();
+                let gate_meta = managed.gate_meta.clone();
+                let output_excerpt = managed
+                    .output_tmp_path
+                    .as_ref()
+                    .and_then(|path| read_non_empty_log_lines(path))
+                    .map(|lines| lines.join("\n"))
+                    .unwrap_or_default();
 
-                // Kill the process
-                if let Err(e) = managed.handle.kill().await {
+                let grace = Duration::from_secs(def.grace_period_secs.unwrap_or(5));
+                if let Err(e) = managed.handle.shutdown(grace).await {
                     error!(agent = %name, error = %e, "failed to kill timed-out agent");
+                }
+
+                if let Some(meta) = gate_meta {
+                    let reason = format!(
+                        "agent exceeded {}s PR gate wall-clock limit",
+                        DEFAULT_PR_GATE_TIMEOUT_SECS
+                    );
+                    if let Some(poster) = self.output_poster.as_ref() {
+                        let comment =
+                            canonical_failure_gate_comment(&meta, &reason, &output_excerpt);
+                        if let Err(e) = poster
+                            .post_raw_as_agent_for_project(
+                                meta.project.as_str(),
+                                meta.agent_name.as_str(),
+                                meta.pr_number,
+                                &comment,
+                            )
+                            .await
+                        {
+                            warn!(
+                                project = %meta.project,
+                                agent = %meta.agent_name,
+                                pr_number = meta.pr_number,
+                                error = %e,
+                                "pr gate timeout comment post failed; status still posted"
+                            );
+                        }
+                    }
+                    self.post_terminal_commit_status(
+                        &meta.head_sha,
+                        &meta.context,
+                        terraphim_tracker::StatusState::Failure,
+                        &failure_status(&meta, &reason).1,
+                        def.project.as_deref(),
+                    )
+                    .await;
+                    info!(agent = %name, context = %meta.context, "PR gate timed out and failed closed");
+                    continue;
                 }
 
                 // Try respawn with fallback if configured
@@ -467,13 +515,14 @@ impl AgentOrchestrator {
                 }
                 Ok(None) => {
                     // Still running -- check wall-clock timeout
-                    if let Some(max_secs) = managed.definition.max_cpu_seconds {
+                    if let Some(max_secs) = effective_wall_timeout_secs(managed) {
                         let elapsed = managed.started_at.elapsed();
                         if elapsed > Duration::from_secs(max_secs) {
                             warn!(
                                 agent = %name,
                                 elapsed_secs = elapsed.as_secs(),
-                                max_cpu_seconds = max_secs,
+                                max_wall_seconds = max_secs,
+                                pr_gate = managed.gate_meta.is_some(),
                                 "AGENT EXCEEDED max_cpu_seconds: killing"
                             );
                             timed_out.push(key.clone());
@@ -529,14 +578,19 @@ impl AgentOrchestrator {
         // path (Refs #2301).
         let mut drain_paths: std::collections::HashMap<(String, String), PathBuf> =
             std::collections::HashMap::new();
+        let mut drained_outputs: std::collections::HashMap<
+            (String, String),
+            (Vec<String>, String),
+        > = std::collections::HashMap::new();
         for (key, def, status) in &exited {
             let name = &key.1;
             let mut stdout_lines: Vec<String> = Vec::new();
             let mut stderr_lines: Vec<String> = Vec::new();
             let mut output_lines: Vec<String> = Vec::new();
             let mut agent_tmp_path: Option<PathBuf> = None;
+            let mut cli_tool = String::new();
             if let Some(managed) = self.active_agents.get_mut(key) {
-                let cli_tool = managed.definition.cli_tool.clone();
+                cli_tool = managed.definition.cli_tool.clone();
                 let session_id = managed.session_id.clone();
                 let model = managed
                     .routed_model
@@ -623,6 +677,14 @@ impl AgentOrchestrator {
                     output_lines = drain_lines;
                 }
             }
+
+            let gate_drain_lines = agent_tmp_path
+                .as_deref()
+                .and_then(read_non_empty_log_lines)
+                .unwrap_or_else(|| output_lines.clone());
+            drained_outputs
+                .entry(key.clone())
+                .or_insert((gate_drain_lines, cli_tool.clone()));
 
             // Classify the exit using KG-boosted pattern matching
             let classification =
@@ -1033,81 +1095,42 @@ impl AgentOrchestrator {
         // Capture worktree_path before removing so we can commit + clean up.
         for (key, def, status) in exited {
             let name = key.1.clone();
-            let (worktree_path, commit_status_post, verdict_post) = {
+            let (worktree_path, commit_status_post, gate_meta) = {
                 let agent = self.active_agents.get(&key);
                 (
                     agent.and_then(|m| m.worktree_path.clone()),
                     agent.and_then(|m| m.commit_status_post.clone()),
-                    agent.and_then(|m| m.verdict_post.clone()),
+                    agent.and_then(|m| m.gate_meta.clone()),
                 )
             };
 
             // Post terminal commit status if this agent was dispatched with one.
-            // For pr_dispatch agents (pr-reviewer / pr-validator / pr-verifier)
-            // the `verdict_post` is set and the status is VERDICT-DERIVED
-            // (Refs #2301): we read the agent's drain .log, post a parseable
-            // verdict comment, and the `adf/<reviewer>` status reflects the
-            // verdict presence/absence, not the agent exit code. A
-            // no-parseable-verdict run is NOT green -- it posts `failure`.
             if let Some((ref head_sha, ref context)) = commit_status_post {
-                if let Some(meta) = verdict_post.as_ref() {
-                    // Verdict path. Resolve the drain path from the map
-                    // populated in the first loop; on a missing path
-                    // surface NoDrain -> StatusState::Error.
-                    let drain_path = drain_paths.get(&key).cloned();
-                    let (state, description) = if let (Some(poster), Some(drain)) =
-                        (self.output_poster.as_ref(), drain_path.as_ref())
-                    {
-                        let outcome =
-                            crate::pr_review::poster::post_verdict_from_drain(drain, meta, poster)
-                                .await;
-                        match outcome {
-                            crate::pr_review::poster::VerdictPostOutcome::Posted { .. } => (
-                                terraphim_tracker::StatusState::Success,
-                                format!("{} verdict posted", meta.agent_name),
-                            ),
-                            crate::pr_review::poster::VerdictPostOutcome::AlreadyPresent {
-                                ..
-                            } => (
-                                terraphim_tracker::StatusState::Success,
-                                format!("{} verdict already present for head", meta.agent_name),
-                            ),
-                            crate::pr_review::poster::VerdictPostOutcome::NoParseableVerdict {
-                                reason,
-                            } => (
-                                terraphim_tracker::StatusState::Failure,
-                                format!("{} no parseable verdict: {}", meta.agent_name, reason),
-                            ),
-                            crate::pr_review::poster::VerdictPostOutcome::NoDrain { reason } => (
-                                terraphim_tracker::StatusState::Error,
-                                format!("{} drain unreadable: {}", meta.agent_name, reason),
-                            ),
-                        }
-                    } else {
-                        // No output_poster or no drain path -- mark
-                        // the run as a verdict failure so the gate
-                        // is not falsely green.
-                        (
-                            terraphim_tracker::StatusState::Failure,
-                            format!(
-                                "{} verdict path unavailable (poster={}, drain={})",
-                                meta.agent_name,
-                                self.output_poster.is_some(),
-                                drain_path.is_some()
-                            ),
+                let mut status_override: Option<(terraphim_tracker::StatusState, String)> = None;
+                if let Some(ref meta) = gate_meta
+                    && meta.context == *context
+                    && meta.head_sha == *head_sha
+                {
+                    let (drain_lines, drain_cli) = drained_outputs
+                        .get(&key)
+                        .map(|(lines, cli)| (lines.as_slice(), cli.as_str()))
+                        .unwrap_or((&[], ""));
+                    if let Some(override_status) = self
+                        .derive_pr_gate_status(
+                            meta,
+                            drain_lines,
+                            drain_cli,
+                            self.output_poster.as_ref(),
                         )
-                    };
-                    self.post_terminal_commit_status(
-                        head_sha,
-                        context,
-                        state,
-                        &description,
-                        def.project.as_deref(),
-                    )
-                    .await;
+                        .await
+                    {
+                        status_override = Some(override_status);
+                    }
+                }
+
+                let (state, description) = if let Some((state, desc)) = status_override.take() {
+                    (state, desc)
                 } else {
-                    // Existing exit-code-derived path for non-pr_dispatch
-                    // agents (build-runner, etc.).
                     let exit_success = status.success();
                     let state = if exit_success {
                         terraphim_tracker::StatusState::Success
@@ -1119,15 +1142,16 @@ impl AgentOrchestrator {
                     } else {
                         format!("{} failed (exit {})", def.name, status.code().unwrap_or(-1))
                     };
-                    self.post_terminal_commit_status(
-                        head_sha,
-                        context,
-                        state,
-                        &description,
-                        def.project.as_deref(),
-                    )
-                    .await;
-                }
+                    (state, description)
+                };
+                self.post_terminal_commit_status(
+                    head_sha,
+                    context,
+                    state,
+                    &description,
+                    def.project.as_deref(),
+                )
+                .await;
             }
 
             // Disarm worktree guard on success so it doesn't conflict with
@@ -1568,6 +1592,188 @@ Remove the pause flag once the underlying failure is resolved:\n\n\
             }
         }
     }
+
+    /// Derive a terminal commit status override for a PR gate agent.
+    async fn derive_pr_gate_status(
+        &self,
+        meta: &crate::pr_gate_result::PrGateMeta,
+        drain_lines: &[String],
+        cli_tool: &str,
+        output_poster: Option<&crate::output_poster::OutputPoster>,
+    ) -> Option<(terraphim_tracker::StatusState, String)> {
+        let GateEvaluation {
+            status,
+            comment_body,
+        } = derive_pr_gate_status_from_output(meta, drain_lines, cli_tool);
+
+        if let Some(poster) = output_poster.filter(|_| !comment_body.trim().is_empty())
+            && let Err(e) = poster
+                .post_raw_as_agent_for_project(
+                    meta.project.as_str(),
+                    meta.agent_name.as_str(),
+                    meta.pr_number,
+                    &comment_body,
+                )
+                .await
+        {
+            warn!(
+                project = %meta.project,
+                agent = %meta.agent_name,
+                pr_number = meta.pr_number,
+                error = %e,
+                "pr gate result comment post failed; status still posted"
+            );
+        }
+
+        Some(status)
+    }
+}
+
+struct GateEvaluation {
+    status: (terraphim_tracker::StatusState, String),
+    comment_body: String,
+}
+
+fn effective_wall_timeout_secs(managed: &crate::ManagedAgent) -> Option<u64> {
+    if managed.gate_meta.is_some() {
+        return Some(
+            managed
+                .definition
+                .max_cpu_seconds
+                .map_or(DEFAULT_PR_GATE_TIMEOUT_SECS, |secs| {
+                    secs.min(DEFAULT_PR_GATE_TIMEOUT_SECS)
+                }),
+        );
+    }
+    managed.definition.max_cpu_seconds
+}
+
+fn read_non_empty_log_lines(path: &Path) -> Option<Vec<String>> {
+    let body = std::fs::read_to_string(path).ok()?;
+    let lines: Vec<String> = body.lines().map(str::to_string).collect();
+    if lines.is_empty() { None } else { Some(lines) }
+}
+
+fn derive_pr_gate_status_from_output(
+    meta: &crate::pr_gate_result::PrGateMeta,
+    drain_lines: &[String],
+    cli_tool: &str,
+) -> GateEvaluation {
+    let extracted = crate::pr_gate_result::extract_assistant_text(drain_lines, cli_tool);
+    if extracted.trim().is_empty() {
+        let reason = "no assistant output to parse";
+        return GateEvaluation {
+            status: failure_status(meta, reason),
+            comment_body: canonical_failure_gate_comment(meta, reason, ""),
+        };
+    }
+
+    let gate = match crate::pr_gate_result::extract_gate_result(&extracted) {
+        Ok(gate) => gate,
+        Err(e) => {
+            let reason = format!("gate result parse failed: {e}");
+            return GateEvaluation {
+                status: failure_status(meta, &reason),
+                comment_body: canonical_failure_gate_comment(meta, &reason, &extracted),
+            };
+        }
+    };
+
+    if let Err(e) = crate::pr_gate_result::validate_gate_result(&gate, meta) {
+        let reason = format!("gate result invalid: {e}");
+        return GateEvaluation {
+            status: failure_status(meta, &reason),
+            comment_body: canonical_failure_gate_comment(meta, &reason, &extracted),
+        };
+    }
+
+    GateEvaluation {
+        status: crate::pr_gate_result::status_from_gate_result(&gate),
+        comment_body: limit_gate_comment(&extracted),
+    }
+}
+
+fn failure_status(
+    meta: &crate::pr_gate_result::PrGateMeta,
+    reason: &str,
+) -> (terraphim_tracker::StatusState, String) {
+    (
+        terraphim_tracker::StatusState::Failure,
+        format!("{}: {reason}", meta.context),
+    )
+}
+
+fn canonical_failure_gate_comment(
+    meta: &crate::pr_gate_result::PrGateMeta,
+    reason: &str,
+    extracted: &str,
+) -> String {
+    let summary = truncate_for_summary(reason, 180);
+    let result = crate::pr_gate_result::PrGateResult {
+        schema_version: crate::pr_gate_result::GATE_RESULT_SCHEMA_VERSION,
+        agent: meta.agent_name.clone(),
+        context: meta.context.clone(),
+        pr_number: meta.pr_number,
+        head_sha: meta.head_sha.clone(),
+        status: crate::pr_gate_result::GateStatus::Fail,
+        confidence: 1,
+        blocking_findings: 1,
+        summary,
+    };
+    let json = serde_json::to_string_pretty(&result)
+        .unwrap_or_else(|_| String::from(r#"{"schema_version":1,"status":"fail"}"#));
+    let evidence = truncate_for_comment(extracted, 8_000);
+    let evidence_section = if evidence.trim().is_empty() {
+        "No assistant output was captured.".to_string()
+    } else {
+        format!("Captured output excerpt:\n\n```text\n{}\n```", evidence)
+    };
+
+    format!(
+        "ADF PR gate failed closed.\n\nReason: {}\n\n{}\n\n<!-- adf:gate-result\n{}\n-->",
+        reason, evidence_section, json
+    )
+}
+
+fn limit_gate_comment(comment: &str) -> String {
+    const MAX_COMMENT_CHARS: usize = 60_000;
+    if comment.chars().count() <= MAX_COMMENT_CHARS {
+        return comment.to_string();
+    }
+    let marker = "<!-- adf:gate-result";
+    let suffix = comment
+        .rfind(marker)
+        .map(|idx| &comment[idx..])
+        .unwrap_or_default();
+    let prefix_budget = MAX_COMMENT_CHARS.saturating_sub(suffix.chars().count() + 80);
+    let prefix = truncate_for_comment(comment, prefix_budget);
+    if suffix.is_empty() {
+        format!(
+            "{}\n\n[ADF: comment truncated to {} characters]",
+            prefix, MAX_COMMENT_CHARS
+        )
+    } else {
+        format!(
+            "{}\n\n[ADF: comment truncated to {} characters; canonical gate block preserved]\n\n{}",
+            prefix, MAX_COMMENT_CHARS, suffix
+        )
+    }
+}
+
+fn truncate_for_comment(text: &str, max_chars: usize) -> String {
+    let mut out: String = text.chars().take(max_chars).collect();
+    if text.chars().count() > max_chars {
+        out.push_str("\n...[truncated]");
+    }
+    out
+}
+
+fn truncate_for_summary(text: &str, max_chars: usize) -> String {
+    let mut out: String = text.chars().take(max_chars).collect();
+    if text.chars().count() > max_chars {
+        out.push_str("...");
+    }
+    out
 }
 
 /// #2199: decide whether an exited agent's working tree should be

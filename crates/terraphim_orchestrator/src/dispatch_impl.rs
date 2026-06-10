@@ -303,6 +303,7 @@ impl AgentOrchestrator {
                 pr_number,
                 project,
                 head_sha,
+                head_ref,
                 author_login,
                 title,
                 diff_loc,
@@ -311,6 +312,7 @@ impl AgentOrchestrator {
                     pr = pr_number,
                     project = %project,
                     head_sha = %head_sha,
+                    head_ref = %head_ref,
                     author = %author_login,
                     diff_loc = diff_loc,
                     "webhook: enqueuing ReviewPr dispatch task"
@@ -319,6 +321,7 @@ impl AgentOrchestrator {
                     pr_number,
                     project,
                     head_sha,
+                    head_ref,
                     author_login,
                     title,
                     diff_loc,

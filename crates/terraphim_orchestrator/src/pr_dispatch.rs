@@ -24,6 +24,7 @@ pub struct ReviewPrRequest {
     pub pr_number: u64,
     pub project: String,
     pub head_sha: String,
+    pub head_ref: String,
     pub author_login: String,
     pub title: String,
     pub diff_loc: u32,
@@ -49,40 +50,17 @@ pub fn find_pr_reviewer<'a>(
 ///
 /// The prompt embeds "review" keywords (so KG and keyword routers can match it)
 /// plus the full PR metadata so downstream skills can reference the PR without
-/// reading environment variables. It also carries the verdict-template anchors
-/// (`### Summary` / `### Confidence Score: N/5` / `### Inline Findings` /
-/// `Last reviewed commit: <first-7-hex-of-ADF_PR_HEAD_SHA>`) the model must
-/// emit on its final assistant turn. The orchestrator parses those anchors out
-/// of the captured drain output at reconcile time (see `pr_review::extractor`
-/// and `pr_review::poster`) and posts the verdict comment + verdict-derived
-/// `adf/pr-reviewer` status — the model is NOT asked to self-post. Refs #2301.
+/// reading environment variables.
 pub fn build_review_task(req: &ReviewPrRequest) -> String {
     format!(
-        "Structural review of PR #{}: {} (project={}, size={} LOC, author={}, head={})\n\
-         \n\
-         On your final assistant turn, print a single markdown block with these\n\
-         exact sections, in this order:\n\
-         \n\
-         ### Summary\n\
-         \n\
-         ### Confidence Score: N/5\n\
-         \n\
-         ### Inline Findings\n\
-         \n\
-         (one line per finding, prefixed `**P0 `, `**P1 `, or `**P2 `; or omit the section if there are no findings)\n\
-         \n\
-         <sub>Last reviewed commit: <first-7-hex-of-ADF_PR_HEAD_SHA></sub>\n\
-         \n\
-         The `N` in `Confidence Score: N/5` is 1..=5. The `<first-7-hex-of-ADF_PR_HEAD_SHA>` is the first 7 hex characters of the `ADF_PR_HEAD_SHA` environment variable (full 40-char SHA is `{}`).\n\
-         \n\
-         You will not be asked to post this; the orchestrator reads it from the captured output.",
+        "Structural review of PR #{}: {} (project={}, size={} LOC, author={}, head={}, ref={})",
         req.pr_number,
         req.title,
         req.project,
         req.diff_loc,
         req.author_login,
         req.head_sha,
-        req.head_sha,
+        req.head_ref,
     )
 }
 
@@ -94,6 +72,7 @@ pub fn pr_env_overrides(req: &ReviewPrRequest) -> HashMap<String, String> {
     let mut env = HashMap::new();
     env.insert("ADF_PR_NUMBER".to_string(), req.pr_number.to_string());
     env.insert("ADF_PR_HEAD_SHA".to_string(), req.head_sha.clone());
+    env.insert("ADF_PR_HEAD_REF".to_string(), req.head_ref.clone());
     env.insert("ADF_PR_PROJECT".to_string(), req.project.clone());
     env.insert("ADF_PR_AUTHOR".to_string(), req.author_login.clone());
     env.insert("ADF_PR_DIFF_LOC".to_string(), req.diff_loc.to_string());
@@ -120,6 +99,7 @@ mod tests {
             pr_number: 641,
             project: "terraphim".to_string(),
             head_sha: "deadbeef1234".to_string(),
+            head_ref: "task/641-review".to_string(),
             author_login: "claude-code".to_string(),
             title: "fix(kg): short synonyms".to_string(),
             diff_loc: 42,
@@ -179,36 +159,7 @@ project = "alpha"
         assert!(t.contains("project=terraphim"));
         assert!(t.contains("42 LOC"));
         assert!(t.contains("deadbeef1234"));
-    }
-
-    /// The dispatched prompt must carry the verdict-template anchors the
-    /// orchestrator parses at reconcile time. Refs #2301.
-    #[test]
-    fn build_review_task_carries_template_anchors() {
-        let t = build_review_task(&sample_request());
-        // The four anchor sections the model must emit (any of the three
-        // accepted headings is fine; we assert the canonical ones).
-        assert!(t.contains("### Summary"), "missing Summary anchor");
-        assert!(
-            t.contains("### Confidence Score: N/5"),
-            "missing Confidence Score anchor"
-        );
-        assert!(
-            t.contains("### Inline Findings"),
-            "missing Inline Findings anchor"
-        );
-        assert!(
-            t.contains("Last reviewed commit: <first-7-hex-of-ADF_PR_HEAD_SHA>"),
-            "missing Last reviewed commit anchor that references ADF_PR_HEAD_SHA"
-        );
-        // The model must be told it does NOT post the verdict itself.
-        assert!(
-            t.contains("the orchestrator reads it from the captured output"),
-            "missing self-posting disclaimer"
-        );
-        // The original routing keywords and PR metadata must still be present.
-        assert!(t.contains("Structural review of PR #641"));
-        assert!(t.contains("head=deadbeef1234"));
+        assert!(t.contains("task/641-review"));
     }
 
     #[test]
@@ -216,6 +167,10 @@ project = "alpha"
         let e = pr_env_overrides(&sample_request());
         assert_eq!(e.get("ADF_PR_NUMBER"), Some(&"641".to_string()));
         assert_eq!(e.get("ADF_PR_HEAD_SHA"), Some(&"deadbeef1234".to_string()));
+        assert_eq!(
+            e.get("ADF_PR_HEAD_REF"),
+            Some(&"task/641-review".to_string())
+        );
         assert_eq!(e.get("ADF_PR_PROJECT"), Some(&"terraphim".to_string()));
         assert_eq!(e.get("ADF_PR_AUTHOR"), Some(&"claude-code".to_string()));
         assert_eq!(e.get("ADF_PR_DIFF_LOC"), Some(&"42".to_string()));
