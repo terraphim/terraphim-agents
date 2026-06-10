@@ -85,8 +85,8 @@ pub struct MetaCoordinator {
     dispatched: Arc<Mutex<HashMap<(String, String), DispatchRecord>>>,
     /// TTL for dispatched records (default 4 hours).
     dispatch_ttl: Duration,
-    /// Last cleanup timestamp.
-    last_cleanup: Instant,
+    /// Last cleanup timestamp (wrapped for interior mutability — dispatch_cycle takes &self).
+    last_cleanup: Arc<std::sync::Mutex<Instant>>,
 }
 
 /// A candidate issue from a specific project, ready for scoring.
@@ -164,7 +164,7 @@ impl MetaCoordinator {
             default_agents,
             dispatched: Arc::new(Mutex::new(HashMap::new())),
             dispatch_ttl: Duration::from_secs(14400), // 4 hours
-            last_cleanup: Instant::now(),
+            last_cleanup: Arc::new(std::sync::Mutex::new(Instant::now())),
         })
     }
 
@@ -322,9 +322,12 @@ impl MetaCoordinator {
     ///
     /// Returns the result of the top-priority dispatch attempt.
     pub async fn dispatch_cycle(&self, dispatcher: &mut Dispatcher) -> DispatchResult {
-        // Periodic cleanup of expired records
-        if self.last_cleanup.elapsed() > Duration::from_secs(3600) {
+        // Periodic cleanup of expired records (throttled to once per hour).
+        // last_cleanup uses Mutex<Instant> for interior mutability since dispatch_cycle takes &self.
+        let needs_cleanup = self.last_cleanup.lock().unwrap().elapsed() > Duration::from_secs(3600);
+        if needs_cleanup {
             self.cleanup_expired().await;
+            *self.last_cleanup.lock().unwrap() = Instant::now();
         }
 
         let mut candidates = self.poll_all_projects().await;
@@ -613,7 +616,7 @@ mod tests {
             default_agents: HashMap::new(),
             dispatched: Arc::new(Mutex::new(HashMap::new())),
             dispatch_ttl: Duration::from_secs(14400),
-            last_cleanup: Instant::now(),
+            last_cleanup: Arc::new(std::sync::Mutex::new(Instant::now())),
         };
 
         let security = CandidateIssue {
@@ -657,7 +660,7 @@ mod tests {
             default_agents: defaults,
             dispatched: Arc::new(Mutex::new(HashMap::new())),
             dispatch_ttl: Duration::from_secs(14400),
-            last_cleanup: Instant::now(),
+            last_cleanup: Arc::new(std::sync::Mutex::new(Instant::now())),
         };
 
         let generic = make_candidate("Random feature", 1.0, 2);
@@ -675,7 +678,7 @@ mod tests {
             default_agents: HashMap::new(),
             dispatched: Arc::new(Mutex::new(HashMap::new())),
             dispatch_ttl: Duration::from_secs(14400),
-            last_cleanup: Instant::now(),
+            last_cleanup: Arc::new(std::sync::Mutex::new(Instant::now())),
         };
 
         let generic = make_candidate("Random feature", 1.0, 2);
@@ -696,7 +699,7 @@ mod tests {
             default_agents: defaults,
             dispatched: Arc::new(Mutex::new(HashMap::new())),
             dispatch_ttl: Duration::from_secs(14400),
-            last_cleanup: Instant::now(),
+            last_cleanup: Arc::new(std::sync::Mutex::new(Instant::now())),
         };
 
         assert!(!mc.is_dispatched("terraphim-ai", "42").await);
@@ -721,7 +724,7 @@ mod tests {
             default_agents: defaults,
             dispatched: Arc::new(Mutex::new(HashMap::new())),
             dispatch_ttl: Duration::from_secs(1),
-            last_cleanup: Instant::now(),
+            last_cleanup: Arc::new(std::sync::Mutex::new(Instant::now())),
         };
 
         mc.mark_dispatched("terraphim-ai", "42").await;
@@ -732,5 +735,45 @@ mod tests {
         mc.cleanup_expired().await;
 
         assert!(!mc.is_dispatched("terraphim-ai", "42").await);
+    }
+
+    #[tokio::test]
+    async fn test_last_cleanup_updates_after_interval() {
+        // Verify that last_cleanup is updated after cleanup runs,
+        // so a second cycle within 1h does NOT re-run cleanup.
+        let mut defaults = HashMap::new();
+        defaults.insert("test-project".to_string(), "test-agent".to_string());
+
+        // Set last_cleanup to 2 hours ago so cleanup fires on first check
+        let stale = Instant::now() - Duration::from_secs(7200);
+
+        let mc = MetaCoordinator {
+            projects: vec![],
+            rules: build_default_rules(),
+            default_agents: defaults,
+            dispatched: Arc::new(Mutex::new(HashMap::new())),
+            dispatch_ttl: Duration::from_secs(14400),
+            last_cleanup: Arc::new(std::sync::Mutex::new(stale)),
+        };
+
+        // First check: stale timestamp triggers cleanup
+        let needs_first = mc.last_cleanup.lock().unwrap().elapsed() > Duration::from_secs(3600);
+        assert!(
+            needs_first,
+            "first cycle should need cleanup (timestamp is 2h old)"
+        );
+
+        // Simulate dispatch_cycle's cleanup logic
+        if needs_first {
+            mc.cleanup_expired().await;
+            *mc.last_cleanup.lock().unwrap() = Instant::now();
+        }
+
+        // Second check: freshly updated timestamp should NOT trigger cleanup
+        let needs_second = mc.last_cleanup.lock().unwrap().elapsed() > Duration::from_secs(3600);
+        assert!(
+            !needs_second,
+            "second cycle should not trigger cleanup — last_cleanup was just updated"
+        );
     }
 }
