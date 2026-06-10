@@ -45,7 +45,13 @@ impl AgentOrchestrator {
                 title,
                 diff_loc,
             } => (
-                pr_number, project, head_sha, head_ref, author_login, title, diff_loc,
+                pr_number,
+                project,
+                head_sha,
+                head_ref,
+                author_login,
+                title,
+                diff_loc,
             ),
             other => {
                 warn!(task = ?other, "handle_review_pr invoked with non-ReviewPr task; ignoring");

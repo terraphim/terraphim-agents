@@ -18,8 +18,8 @@ use crate::dispatcher::DispatchTask;
 #[cfg(feature = "quickwit")]
 use crate::quickwit;
 use crate::{
-    agent_key, control_plane, error_signatures, parse_reset_time, project_control, provider_budget,
-    AgentOrchestrator, DEFAULT_RATE_LIMIT_BLOCK,
+    AgentOrchestrator, DEFAULT_RATE_LIMIT_BLOCK, agent_key, control_plane, error_signatures,
+    parse_reset_time, project_control, provider_budget,
 };
 
 const DEFAULT_PR_GATE_TIMEOUT_SECS: u64 = 300;
@@ -578,8 +578,10 @@ impl AgentOrchestrator {
         // path (Refs #2301).
         let mut drain_paths: std::collections::HashMap<(String, String), PathBuf> =
             std::collections::HashMap::new();
-        let mut drained_outputs: std::collections::HashMap<(String, String), (Vec<String>, String)> =
-            std::collections::HashMap::new();
+        let mut drained_outputs: std::collections::HashMap<
+            (String, String),
+            (Vec<String>, String),
+        > = std::collections::HashMap::new();
         for (key, def, status) in &exited {
             let name = &key.1;
             let mut stdout_lines: Vec<String> = Vec::new();
@@ -1105,23 +1107,24 @@ impl AgentOrchestrator {
             // Post terminal commit status if this agent was dispatched with one.
             if let Some((ref head_sha, ref context)) = commit_status_post {
                 let mut status_override: Option<(terraphim_tracker::StatusState, String)> = None;
-                if let Some(ref meta) = gate_meta {
-                    if meta.context == *context && meta.head_sha == *head_sha {
-                        let (drain_lines, drain_cli) = drained_outputs
-                            .get(&key)
-                            .map(|(lines, cli)| (lines.as_slice(), cli.as_str()))
-                            .unwrap_or((&[], ""));
-                        if let Some(override_status) = self
-                            .derive_pr_gate_status(
-                                meta,
-                                drain_lines,
-                                drain_cli,
-                                self.output_poster.as_ref(),
-                            )
-                            .await
-                        {
-                            status_override = Some(override_status);
-                        }
+                if let Some(ref meta) = gate_meta
+                    && meta.context == *context
+                    && meta.head_sha == *head_sha
+                {
+                    let (drain_lines, drain_cli) = drained_outputs
+                        .get(&key)
+                        .map(|(lines, cli)| (lines.as_slice(), cli.as_str()))
+                        .unwrap_or((&[], ""));
+                    if let Some(override_status) = self
+                        .derive_pr_gate_status(
+                            meta,
+                            drain_lines,
+                            drain_cli,
+                            self.output_poster.as_ref(),
+                        )
+                        .await
+                    {
+                        status_override = Some(override_status);
                     }
                 }
 
@@ -1603,8 +1606,8 @@ Remove the pause flag once the underlying failure is resolved:\n\n\
             comment_body,
         } = derive_pr_gate_status_from_output(meta, drain_lines, cli_tool);
 
-        if let Some(poster) = output_poster.filter(|_| !comment_body.trim().is_empty()) {
-            if let Err(e) = poster
+        if let Some(poster) = output_poster.filter(|_| !comment_body.trim().is_empty())
+            && let Err(e) = poster
                 .post_raw_as_agent_for_project(
                     meta.project.as_str(),
                     meta.agent_name.as_str(),
@@ -1612,15 +1615,14 @@ Remove the pause flag once the underlying failure is resolved:\n\n\
                     &comment_body,
                 )
                 .await
-            {
-                warn!(
-                    project = %meta.project,
-                    agent = %meta.agent_name,
-                    pr_number = meta.pr_number,
-                    error = %e,
-                    "pr gate result comment post failed; status still posted"
-                );
-            }
+        {
+            warn!(
+                project = %meta.project,
+                agent = %meta.agent_name,
+                pr_number = meta.pr_number,
+                error = %e,
+                "pr gate result comment post failed; status still posted"
+            );
         }
 
         Some(status)
@@ -1649,11 +1651,7 @@ fn effective_wall_timeout_secs(managed: &crate::ManagedAgent) -> Option<u64> {
 fn read_non_empty_log_lines(path: &Path) -> Option<Vec<String>> {
     let body = std::fs::read_to_string(path).ok()?;
     let lines: Vec<String> = body.lines().map(str::to_string).collect();
-    if lines.is_empty() {
-        None
-    } else {
-        Some(lines)
-    }
+    if lines.is_empty() { None } else { Some(lines) }
 }
 
 fn derive_pr_gate_status_from_output(

@@ -256,12 +256,12 @@ async fn git_output(working_dir: &Path, args: &[&str]) -> Result<String, PrGateC
 pub fn extract_changed_files(diff: &str) -> Vec<String> {
     let mut files = Vec::new();
     for line in diff.lines() {
-        if let Some(path) = line.strip_prefix("diff --git a/") {
-            if let Some((_, right)) = path.split_once(" b/") {
-                let candidate = right.trim().to_string();
-                if !files.contains(&candidate) {
-                    files.push(candidate);
-                }
+        if let Some(path) = line.strip_prefix("diff --git a/")
+            && let Some((_, right)) = path.split_once(" b/")
+        {
+            let candidate = right.trim().to_string();
+            if !files.contains(&candidate) {
+                files.push(candidate);
             }
         }
     }
