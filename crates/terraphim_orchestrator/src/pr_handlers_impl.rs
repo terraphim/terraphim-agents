@@ -35,15 +35,18 @@ impl AgentOrchestrator {
         &mut self,
         task: dispatcher::DispatchTask,
     ) -> Result<(), OrchestratorError> {
-        let (pr_number, project, head_sha, author_login, title, diff_loc) = match task {
+        let (pr_number, project, head_sha, head_ref, author_login, title, diff_loc) = match task {
             dispatcher::DispatchTask::ReviewPr {
                 pr_number,
                 project,
                 head_sha,
+                head_ref,
                 author_login,
                 title,
                 diff_loc,
-            } => (pr_number, project, head_sha, author_login, title, diff_loc),
+            } => (
+                pr_number, project, head_sha, head_ref, author_login, title, diff_loc,
+            ),
             other => {
                 warn!(task = ?other, "handle_review_pr invoked with non-ReviewPr task; ignoring");
                 return Ok(());
@@ -54,6 +57,7 @@ impl AgentOrchestrator {
             pr_number,
             project: project.clone(),
             head_sha: head_sha.clone(),
+            head_ref,
             author_login,
             title,
             diff_loc,
@@ -267,16 +271,31 @@ impl AgentOrchestrator {
             }
         });
 
-        // Issue #1020: pass the TOML `task` body (script / system prompt)
-        // to the spawner -- not the runtime informational summary.
-        // The summary is layered as ADF_TASK_SUMMARY env so future TOML
-        // scripts can reference it without a code change.
-        // Bug #2450 fix: pr-reviewer agent was receiving `def.task` ("review")
-        // instead of `task_string` (the full PR review description), causing
-        // the agent to exit with empty_success in 2s. The TOML `task` field
-        // is a label/placeholder for pr-reviewer; the actual work is built
-        // by build_review_task(req) into task_string.
-        let mut request = SpawnRequest::new(primary_provider, &task_string);
+        // Keep the compact PR summary for routing/telemetry only. The spawned
+        // gate receives a native bounded evidence prompt so it does not have to
+        // discover PR context, read skills dynamically, or post statuses.
+        let working_dir = self.config.working_dir_for_agent(&def);
+        let evidence = match crate::pr_gate_context::build_pr_gate_evidence_pack(
+            req,
+            Some(working_dir.as_path()),
+            crate::pr_gate_context::PrGateEvidenceLimits::default(),
+        )
+        .await
+        {
+            Ok(evidence) => evidence,
+            Err(e) => crate::pr_gate_context::fallback_evidence_pack(req, &e.to_string()),
+        };
+        let gate_meta = crate::pr_gate_result::PrGateMeta {
+            pr_number,
+            project: project.clone(),
+            agent_name: def.name.clone(),
+            context: commit_status_context.to_string(),
+            head_sha: head_sha.clone(),
+        };
+        let gate_kind = crate::pr_gate_prompt::PrGateKind::for_agent(&def.name);
+        let gate_prompt =
+            crate::pr_gate_prompt::build_pr_gate_prompt(gate_kind, &gate_meta, &evidence);
+        let mut request = SpawnRequest::new(primary_provider, gate_prompt).with_stdin();
         if !routed_model.is_empty() {
             request = request.with_primary_model(&routed_model);
         }
@@ -340,29 +359,8 @@ impl AgentOrchestrator {
                 mention_parent_agent: None,
                 _concurrency_permit: None,
                 commit_status_post: Some((head_sha.clone(), commit_status_context.to_string())),
+                gate_meta: Some(gate_meta),
                 output_tmp_path,
-                verdict_post: Some(crate::pr_review::poster::PrVerdictMeta {
-                    project: project.clone(),
-                    owner: self
-                        .config
-                        .gitea_owner_repo_for_project(&project)
-                        .map(|(o, _)| o)
-                        .unwrap_or_default(),
-                    repo: self
-                        .config
-                        .gitea_owner_repo_for_project(&project)
-                        .map(|(_, r)| r)
-                        .unwrap_or_default(),
-                    pr_number,
-                    head_sha: head_sha.clone(),
-                    head_short: head_sha.chars().take(7).collect(),
-                    author_login: req.author_login.clone(),
-                    title: req.title.clone(),
-                    diff_loc: req.diff_loc as u64,
-                    cli_tool: def.cli_tool.clone(),
-                    agent_name: def.name.clone(),
-                    min_confidence: 5,
-                }),
             },
         );
 
@@ -567,29 +565,8 @@ impl AgentOrchestrator {
                 mention_parent_agent: None,
                 _concurrency_permit: None,
                 commit_status_post: Some((head_sha.clone(), commit_status_context.to_string())),
+                gate_meta: None,
                 output_tmp_path,
-                verdict_post: Some(crate::pr_review::poster::PrVerdictMeta {
-                    project: project.clone(),
-                    owner: self
-                        .config
-                        .gitea_owner_repo_for_project(&project)
-                        .map(|(o, _)| o)
-                        .unwrap_or_default(),
-                    repo: self
-                        .config
-                        .gitea_owner_repo_for_project(&project)
-                        .map(|(_, r)| r)
-                        .unwrap_or_default(),
-                    pr_number,
-                    head_sha: head_sha.clone(),
-                    head_short: head_sha.chars().take(7).collect(),
-                    author_login: req.author_login.clone(),
-                    title: req.title.clone(),
-                    diff_loc: req.diff_loc as u64,
-                    cli_tool: def.cli_tool.clone(),
-                    agent_name: def.name.clone(),
-                    min_confidence: 5,
-                }),
             },
         );
 
@@ -927,8 +904,8 @@ impl AgentOrchestrator {
                 mention_parent_agent: None,
                 _concurrency_permit: None,
                 commit_status_post: Some((after_sha.clone(), "adf/build".to_string())),
+                gate_meta: None,
                 output_tmp_path,
-                verdict_post: None,
             },
         );
 
