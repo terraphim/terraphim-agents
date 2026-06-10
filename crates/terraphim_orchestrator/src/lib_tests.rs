@@ -1579,6 +1579,30 @@ async fn test_spawn_agent_runs_when_budget_uncapped() {
     );
 }
 
+/// PR gate agents receive prompts via stdin (`SpawnRequest::with_stdin()`).
+/// Use `cat` so the stub reads stdin before exiting; `echo` races under
+/// parallel test load and surfaces as broken pipe (os error 32).
+const PR_GATE_TEST_CLI: &str = "cat";
+
+/// build-runner passes task as argv, not stdin; `echo` is sufficient.
+const BUILD_RUNNER_TEST_CLI: &str = "echo";
+
+fn gate_test_cli(cli_tool: &str) -> &str {
+    if cli_tool == "echo" {
+        PR_GATE_TEST_CLI
+    } else {
+        cli_tool
+    }
+}
+
+fn build_runner_test_cli(cli_tool: &str) -> &str {
+    if cli_tool == "echo" || cli_tool == PR_GATE_TEST_CLI {
+        BUILD_RUNNER_TEST_CLI
+    } else {
+        cli_tool
+    }
+}
+
 /// Helper: build a minimal config with a project-scoped `pr-reviewer`
 /// agent suitable for driving `handle_review_pr` through the full
 /// routing and spawn pipeline. Returns the config plus the tempdir that
@@ -1608,7 +1632,7 @@ fn review_pr_config(cli_tool: &str) -> (OrchestratorConfig, TempDir) {
             extra_projects: Vec::new(),
             name: "pr-reviewer".to_string(),
             layer: AgentLayer::Safety,
-            cli_tool: cli_tool.to_string(),
+            cli_tool: gate_test_cli(cli_tool).to_string(),
             task: "review".to_string(),
             model: None,
             default_tier: None,
@@ -2013,7 +2037,7 @@ fn review_pr_config_with_fanout(cli_tool: &str) -> (OrchestratorConfig, TempDir)
         extra_projects: Vec::new(),
         name: "build-runner".to_string(),
         layer: AgentLayer::Growth,
-        cli_tool: cli_tool.to_string(),
+        cli_tool: build_runner_test_cli(cli_tool).to_string(),
         task: "build".to_string(),
         model: None,
         default_tier: None,
@@ -2512,7 +2536,7 @@ fn review_pr_config_with_spec_fanout(cli_tool: &str) -> (OrchestratorConfig, Tem
         extra_projects: Vec::new(),
         name: "pr-spec-validator".to_string(),
         layer: AgentLayer::Safety,
-        cli_tool: cli_tool.to_string(),
+        cli_tool: gate_test_cli(cli_tool).to_string(),
         task: "spec".to_string(),
         model: None,
         default_tier: None,
@@ -2865,7 +2889,7 @@ fn review_pr_config_with_test_fanout(cli_tool: &str) -> (OrchestratorConfig, Tem
         extra_projects: Vec::new(),
         name: "pr-test-guardian".to_string(),
         layer: AgentLayer::Growth,
-        cli_tool: cli_tool.to_string(),
+        cli_tool: gate_test_cli(cli_tool).to_string(),
         task: "test".to_string(),
         model: None,
         default_tier: None,
@@ -3171,7 +3195,7 @@ fn review_pr_config_with_compliance_fanout(cli_tool: &str) -> (OrchestratorConfi
         extra_projects: Vec::new(),
         name: "pr-compliance-watchdog".to_string(),
         layer: AgentLayer::Growth,
-        cli_tool: cli_tool.to_string(),
+        cli_tool: gate_test_cli(cli_tool).to_string(),
         task: "compliance".to_string(),
         model: None,
         default_tier: None,
@@ -3462,7 +3486,7 @@ fn review_pr_config_with_security_fanout(cli_tool: &str) -> (OrchestratorConfig,
         extra_projects: Vec::new(),
         name: "pr-security-sentinel".to_string(),
         layer: AgentLayer::Safety,
-        cli_tool: cli_tool.to_string(),
+        cli_tool: gate_test_cli(cli_tool).to_string(),
         task: "security".to_string(),
         model: None,
         default_tier: None,
