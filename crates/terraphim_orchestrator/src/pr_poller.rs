@@ -92,6 +92,13 @@ pub trait PrTracker: Send + Sync {
     }
 }
 
+/// Mergeability snapshot returned by [`AutoMergeExecutor::get_pr_merge_state`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrMergeState {
+    pub mergeable: bool,
+    pub mergeable_state: String,
+}
+
 /// Outcome of a successful merge call, decoupled from
 /// [`terraphim_tracker::GiteaMergeResult`] so the orchestrator handler can
 /// be driven by in-memory test implementations without pulling the tracker
@@ -118,6 +125,10 @@ pub trait AutoMergeExecutor: PrTracker {
     /// deletion; the style/flag choice is intentionally not parameterised
     /// here — it is a per-project policy baked into the impl.
     async fn merge_pr(&self, pr_number: u64) -> Result<MergeOutcome, String>;
+
+    /// Fetch live mergeability for `pr_number` (used when Gitea returns a
+    /// transient `405 Please try again later` during merge — terraphim-ai#2432).
+    async fn get_pr_merge_state(&self, pr_number: u64) -> Result<PrMergeState, String>;
 
     /// Create an `[ADF]` tracking issue describing a merge failure so a
     /// human can follow up. Returns the newly created issue number.
@@ -210,6 +221,17 @@ impl AutoMergeExecutor for GiteaPrTracker {
                 pr_number: r.pr_number,
                 merge_commit_sha: r.merge_commit_sha,
                 title: r.title,
+            })
+            .map_err(|e| e.to_string())
+    }
+
+    async fn get_pr_merge_state(&self, pr_number: u64) -> Result<PrMergeState, String> {
+        self.inner
+            .get_pull_merge_state(pr_number)
+            .await
+            .map(|s| PrMergeState {
+                mergeable: s.mergeable,
+                mergeable_state: s.mergeable_state,
             })
             .map_err(|e| e.to_string())
     }

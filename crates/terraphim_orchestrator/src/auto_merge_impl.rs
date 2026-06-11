@@ -743,8 +743,8 @@ impl AgentOrchestrator {
             }
         }
 
-        // 2. Merge.
-        match tracker.merge_pr(pr_number).await {
+        // 2. Merge (with transient busy retry — terraphim-ai#2432).
+        match merge_pr_with_transient_retry(tracker, pr_number).await {
             Ok(outcome) => {
                 info!(
                     pr_number,
@@ -1408,6 +1408,101 @@ impl AgentOrchestrator {
     }
 }
 
+/// Maximum merge attempts when Gitea returns `405 Please try again later`.
+const MERGE_BUSY_MAX_ATTEMPTS: usize = 5;
+
+/// Exponential backoff between transient merge-busy retries (seconds).
+const MERGE_BUSY_BACKOFF_SECS: [u64; 5] = [2, 4, 8, 16, 32];
+
+/// Poll rounds per retry attempt while waiting for mergeability to settle.
+const MERGE_BUSY_POLLS_PER_ROUND: usize = 3;
+
+/// Merge with bounded retry when Gitea reports mergeability is still computing.
+async fn merge_pr_with_transient_retry<T: pr_poller::AutoMergeExecutor + ?Sized>(
+    tracker: &T,
+    pr_number: u64,
+) -> Result<pr_poller::MergeOutcome, String> {
+    let mut last_err = String::new();
+    for (attempt, delay) in MERGE_BUSY_BACKOFF_SECS.iter().copied().enumerate() {
+        match tracker.merge_pr(pr_number).await {
+            Ok(outcome) => return Ok(outcome),
+            Err(e) => {
+                if is_checks_pending_merge_error(&e) {
+                    return Err(e);
+                }
+                if is_merge_busy_error(&e) && attempt + 1 < MERGE_BUSY_MAX_ATTEMPTS {
+                    info!(
+                        pr_number,
+                        attempt,
+                        "AutoMerge: Gitea merge busy (Please try again later); polling mergeable state"
+                    );
+                    match poll_until_merge_ready(tracker, pr_number, attempt).await {
+                        Ok(()) => {
+                            tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                            last_err = e;
+                            continue;
+                        }
+                        Err(poll_err) => return Err(poll_err),
+                    }
+                }
+                return Err(e);
+            }
+        }
+    }
+    Err(if last_err.is_empty() {
+        format!("Gitea merge_pull on PR {pr_number}: exhausted transient retry window")
+    } else {
+        last_err
+    })
+}
+
+/// Poll `GET /pulls/{n}` until `mergeable == true` and `mergeable_state` is settled.
+async fn poll_until_merge_ready<T: pr_poller::AutoMergeExecutor + ?Sized>(
+    tracker: &T,
+    pr_number: u64,
+    attempt: usize,
+) -> Result<(), String> {
+    let delay = MERGE_BUSY_BACKOFF_SECS.get(attempt).copied().unwrap_or(32);
+    let mut last_state = String::from("unknown");
+    for _ in 0..MERGE_BUSY_POLLS_PER_ROUND {
+        let state = tracker.get_pr_merge_state(pr_number).await?;
+        last_state = state.mergeable_state.clone();
+        if !state.mergeable && mergeable_state_is_conflicting(&state.mergeable_state) {
+            return Err(format!(
+                "PR {pr_number} has merge conflict (mergeable_state={})",
+                state.mergeable_state
+            ));
+        }
+        if state.mergeable && mergeable_state_is_settled(&state.mergeable_state) {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+    }
+    Err(format!(
+        "PR {pr_number} mergeable state not settled after polling (last state={last_state})"
+    ))
+}
+
+/// `true` when Gitea is still computing mergeability (`checking` / `unknown`).
+fn mergeable_state_is_settled(state: &str) -> bool {
+    !matches!(
+        state.trim().to_ascii_lowercase().as_str(),
+        "" | "checking" | "unknown"
+    )
+}
+
+fn mergeable_state_is_conflicting(state: &str) -> bool {
+    state.trim().eq_ignore_ascii_case("conflicting")
+}
+
+/// Classify a [`pr_poller::AutoMergeExecutor::merge_pr`] error as Gitea's
+/// merge-lock-busy transient (`405` + `Please try again later`).
+fn is_merge_busy_error(error: &str) -> bool {
+    error
+        .to_ascii_lowercase()
+        .contains("please try again later")
+}
+
 /// Classify a [`pr_poller::AutoMergeExecutor::merge_pr`] error as the transient
 /// "required status checks not yet successful" condition.
 ///
@@ -1429,7 +1524,10 @@ fn is_checks_pending_merge_error(error: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_checks_pending_merge_error;
+    use super::{
+        is_checks_pending_merge_error, is_merge_busy_error, mergeable_state_is_conflicting,
+        mergeable_state_is_settled,
+    };
 
     #[test]
     fn classifies_verbatim_gitea_checks_not_green_405() {
@@ -1464,5 +1562,32 @@ mod tests {
     #[test]
     fn does_not_classify_empty_error() {
         assert!(!is_checks_pending_merge_error(""));
+    }
+
+    #[test]
+    fn classifies_verbatim_gitea_please_try_again_later_405() {
+        let err = "Gitea merge_pull error 405 Method Not Allowed on PR 2056: \
+                   {\"message\":\"Please try again later\",\
+                   \"url\":\"https://git.terraphim.cloud/api/swagger\"}";
+        assert!(is_merge_busy_error(err));
+    }
+
+    #[test]
+    fn merge_busy_classification_is_case_insensitive() {
+        assert!(is_merge_busy_error("PLEASE TRY AGAIN LATER"));
+    }
+
+    #[test]
+    fn mergeable_state_settled_excludes_checking_and_unknown() {
+        assert!(!mergeable_state_is_settled("checking"));
+        assert!(!mergeable_state_is_settled("unknown"));
+        assert!(mergeable_state_is_settled("mergeable"));
+        assert!(mergeable_state_is_settled("unstable"));
+    }
+
+    #[test]
+    fn mergeable_state_conflicting_detected() {
+        assert!(mergeable_state_is_conflicting("conflicting"));
+        assert!(!mergeable_state_is_conflicting("mergeable"));
     }
 }

@@ -21,13 +21,13 @@
 //! and Gitea issue `terraphim/adf-fleet#35`.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use terraphim_orchestrator::config::PrDispatchConfig;
 use terraphim_orchestrator::pr_gate::{CommitStatusState, CommitStatusSummary};
 use terraphim_orchestrator::pr_poller::{
-    AutoMergeExecutor, MergeOutcome, PrComment, PrSummary, PrTracker,
+    AutoMergeExecutor, MergeOutcome, PrComment, PrMergeState, PrSummary, PrTracker,
 };
 use terraphim_orchestrator::{
     AgentOrchestrator, CompoundReviewConfig, DispatchTask, NightwatchConfig, OrchestratorConfig,
@@ -123,8 +123,10 @@ enum MergeReply {
 /// mutex-guarded state.
 struct RecordingExecutor {
     open_prs: Vec<PrSummary>,
-    merge_reply: MergeReply,
+    merge_replies: Mutex<Vec<MergeReply>>,
+    merge_state_replies: Mutex<Vec<PrMergeState>>,
     merge_calls: Mutex<Vec<MergeCall>>,
+    merge_state_calls: Mutex<Vec<u64>>,
     failure_issue_calls: Mutex<Vec<FailureIssueCall>>,
     next_issue_number: Mutex<u64>,
     /// Statuses returned by `list_head_commit_statuses` for any head SHA
@@ -134,14 +136,28 @@ struct RecordingExecutor {
 
 impl RecordingExecutor {
     fn new(open_prs: Vec<PrSummary>, merge_reply: MergeReply) -> Self {
+        Self::with_merge_replies(open_prs, vec![merge_reply])
+    }
+
+    fn with_merge_replies(open_prs: Vec<PrSummary>, merge_replies: Vec<MergeReply>) -> Self {
         Self {
             open_prs,
-            merge_reply,
+            merge_replies: Mutex::new(merge_replies),
+            merge_state_replies: Mutex::new(vec![PrMergeState {
+                mergeable: true,
+                mergeable_state: "mergeable".to_string(),
+            }]),
             merge_calls: Mutex::new(Vec::new()),
+            merge_state_calls: Mutex::new(Vec::new()),
             failure_issue_calls: Mutex::new(Vec::new()),
             next_issue_number: Mutex::new(1001),
             head_statuses: Vec::new(),
         }
+    }
+
+    fn with_merge_state_sequence(mut self, states: Vec<PrMergeState>) -> Self {
+        self.merge_state_replies = Mutex::new(states);
+        self
     }
 
     /// Attach the commit statuses the #2174 merge-time re-check will see.
@@ -192,16 +208,38 @@ impl AutoMergeExecutor for RecordingExecutor {
             .lock()
             .unwrap()
             .push(MergeCall { pr_number });
-        match &self.merge_reply {
+        let mut replies = self.merge_replies.lock().unwrap();
+        let reply = if replies.len() > 1 {
+            replies.remove(0)
+        } else {
+            replies
+                .first()
+                .cloned()
+                .expect("merge_replies must not be empty")
+        };
+        match reply {
             MergeReply::Ok {
                 merge_commit_sha,
                 title,
             } => Ok(MergeOutcome {
                 pr_number,
-                merge_commit_sha: merge_commit_sha.clone(),
-                title: title.clone(),
+                merge_commit_sha,
+                title,
             }),
-            MergeReply::Err(msg) => Err(msg.clone()),
+            MergeReply::Err(msg) => Err(msg),
+        }
+    }
+
+    async fn get_pr_merge_state(&self, pr_number: u64) -> Result<PrMergeState, String> {
+        self.merge_state_calls.lock().unwrap().push(pr_number);
+        let mut states = self.merge_state_replies.lock().unwrap();
+        if states.len() > 1 {
+            Ok(states.remove(0))
+        } else {
+            Ok(states
+                .first()
+                .cloned()
+                .expect("merge_state_replies must not be empty"))
         }
     }
 
@@ -630,5 +668,118 @@ async fn auto_merge_proceeds_when_required_status_green_at_merge_time() {
         post_merge_depth(&orch),
         1,
         "successful gated merge must enqueue one PostMergeTestGate"
+    );
+}
+
+// -------- terraphim-ai#2432: transient "Please try again later" merge retry --------
+
+fn gitea_busy_merge_error(pr: u64) -> String {
+    format!(
+        "Gitea merge_pull error 405 Method Not Allowed on PR {pr}: \
+         {{\"message\":\"Please try again later\",\
+         \"url\":\"https://git.terraphim.cloud/api/swagger\"}}"
+    )
+}
+
+/// Gitea `405 Please try again later` is a merge-lock-busy transient. The handler
+/// polls mergeable state, backs off, retries, and succeeds without opening an
+/// `[ADF]` issue (terraphim-ai#2432).
+#[tokio::test]
+async fn auto_merge_retries_after_please_try_again_later() {
+    tokio::time::pause();
+    let mut orch =
+        AgentOrchestrator::new(minimal_config(tempfile::tempdir().unwrap().keep())).unwrap();
+
+    let executor = Arc::new(
+        RecordingExecutor::with_merge_replies(
+            vec![pr(808, "deadbeef", 42)],
+            vec![
+                MergeReply::Err(gitea_busy_merge_error(808)),
+                MergeReply::Ok {
+                    merge_commit_sha: "merge-sha-retry".to_string(),
+                    title: "feat: after busy".to_string(),
+                },
+            ],
+        )
+        .with_merge_state_sequence(vec![
+            PrMergeState {
+                mergeable: false,
+                mergeable_state: "checking".to_string(),
+            },
+            PrMergeState {
+                mergeable: true,
+                mergeable_state: "mergeable".to_string(),
+            },
+        ]),
+    );
+
+    let exec = Arc::clone(&executor);
+    let handle = tokio::spawn(async move {
+        orch.handle_auto_merge_for_project(auto_merge_task(808, PROJECT, "deadbeef"), exec.as_ref())
+            .await
+            .expect("handler succeeded after transient busy retry")
+    });
+    tokio::time::advance(std::time::Duration::from_secs(30)).await;
+    handle.await.unwrap();
+
+    assert_eq!(
+        executor.merge_calls(),
+        vec![MergeCall { pr_number: 808 }, MergeCall { pr_number: 808 }],
+        "handler must retry merge after transient busy error"
+    );
+    assert!(
+        executor.failure_issues().is_empty(),
+        "a recovered transient busy error must NOT open an [ADF] issue"
+    );
+}
+
+/// When the retry window is exhausted the handler still opens exactly one failure
+/// tracker (dedupe unchanged).
+#[tokio::test]
+async fn auto_merge_busy_exhausted_opens_single_failure_issue() {
+    tokio::time::pause();
+    let mut orch =
+        AgentOrchestrator::new(minimal_config(tempfile::tempdir().unwrap().keep())).unwrap();
+
+    let busy = gitea_busy_merge_error(809);
+    let executor = Arc::new(
+        RecordingExecutor::with_merge_replies(
+            vec![pr(809, "cafebabe", 42)],
+            vec![
+                MergeReply::Err(busy.clone()),
+                MergeReply::Err(busy.clone()),
+                MergeReply::Err(busy.clone()),
+                MergeReply::Err(busy.clone()),
+                MergeReply::Err(busy),
+            ],
+        )
+        .with_merge_state_sequence(vec![PrMergeState {
+            mergeable: false,
+            mergeable_state: "checking".to_string(),
+        }]),
+    );
+
+    let exec = Arc::clone(&executor);
+    let handle = tokio::spawn(async move {
+        orch.handle_auto_merge_for_project(
+            auto_merge_task(809, PROJECT, "cafebabe"),
+            exec.as_ref(),
+        )
+        .await
+        .expect("handler returns Ok(()) after exhausting retries");
+        orch
+    });
+    tokio::time::advance(std::time::Duration::from_secs(120)).await;
+    let orch = handle.await.unwrap();
+
+    assert_eq!(
+        executor.failure_issues().len(),
+        1,
+        "exhausted transient retry window must open exactly one [ADF] issue"
+    );
+    assert_eq!(
+        post_merge_depth(&orch),
+        0,
+        "exhausted retry must not enqueue PostMergeTestGate"
     );
 }
