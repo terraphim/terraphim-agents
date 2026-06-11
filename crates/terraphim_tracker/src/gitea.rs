@@ -63,6 +63,13 @@ impl MergeStyle {
     }
 }
 
+/// Mergeability snapshot for a single pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GiteaPrMergeState {
+    pub mergeable: bool,
+    pub mergeable_state: String,
+}
+
 /// Result of a successful `merge_pull` call.
 ///
 /// Carries the data the orchestrator needs to enqueue a post-merge test
@@ -830,6 +837,41 @@ impl GiteaTracker {
             pr_number,
             merge_commit_sha,
             title,
+        })
+    }
+
+    /// Fetch mergeability metadata for a single pull request.
+    ///
+    /// `GET /api/v1/repos/{owner}/{repo}/pulls/{index}`
+    pub async fn get_pull_merge_state(&self, pr_number: u64) -> Result<GiteaPrMergeState> {
+        let pr_url = format!(
+            "{}/api/v1/repos/{}/{}/pulls/{}",
+            self.config.base_url, self.config.owner, self.config.repo, pr_number
+        );
+        let response = self
+            .build_request(reqwest::Method::GET, &pr_url)
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let text = response.text().await.unwrap_or_default();
+            return Err(TrackerError::Api {
+                message: format!(
+                    "Gitea get_pull_merge_state error {} on PR {}: {}",
+                    status, pr_number, text
+                ),
+            });
+        }
+        let raw: serde_json::Value = response.json().await.map_err(TrackerError::Http)?;
+        let mergeable = raw.get("mergeable").and_then(|v| v.as_bool()).unwrap_or(false);
+        let mergeable_state = raw
+            .get("mergeable_state")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+        Ok(GiteaPrMergeState {
+            mergeable,
+            mergeable_state,
         })
     }
 
