@@ -1604,6 +1604,11 @@ async fn test_spawn_agent_runs_when_budget_uncapped() {
 /// parallel test load and surfaces as broken pipe (os error 32).
 const PR_GATE_TEST_CLI: &str = "cat";
 
+/// Shell fragment: drain the PR gate prompt before the stub exits. Custom
+/// scripts used as `cli_tool` must include this (or read stdin another way)
+/// or `handle_review_pr` spawn fails with EPIPE under parallel test load.
+const PR_GATE_STDIN_DRAIN: &str = "cat > /dev/null\n";
+
 /// build-runner passes task as argv, not stdin; `echo` is sufficient.
 const BUILD_RUNNER_TEST_CLI: &str = "echo";
 
@@ -1980,9 +1985,12 @@ async fn reviewpr_dispatch_sets_env_vars() {
     let tmp = TempDir::new().unwrap();
     let script_path = tmp.path().join("dump-env.sh");
     let dump_path = tmp.path().join("env.dump");
+    let dump_tmp = tmp.path().join("env.dump.tmp");
     let script_body = format!(
-        "#!/bin/sh\nenv | grep '^ADF_PR_' > {}\n",
-        dump_path.display()
+        "#!/bin/sh\n{PR_GATE_STDIN_DRAIN}\
+         if env | grep '^ADF_PR_' > {tmp} && [ -s {tmp} ]; then mv {tmp} {dump}; else rm -f {tmp}; exit 1; fi\n",
+        tmp = dump_tmp.display(),
+        dump = dump_path.display(),
     );
     std::fs::write(&script_path, script_body).unwrap();
     #[cfg(unix)]
@@ -2226,11 +2234,20 @@ async fn handle_review_pr_injects_per_agent_env_correctly() {
     // has ADF_PUSH_SHA set), so absence of ADF_PUSH_SHA is not reliable.
     let script_path = tmp.path().join("dump-env.sh");
     let all_dump = tmp.path().join("all.env");
+    let pr_dump_tmp = tmp.path().join("pr.env.tmp");
+    let push_dump_tmp = tmp.path().join("push.env.tmp");
     let script_body = format!(
-        "#!/bin/sh\nenv > {}\nif [ -n \"$ADF_PR_NUMBER\" ]; then env | grep '^ADF_PR_' > {}\nelse env | grep '^ADF_PUSH_' > {}\nfi\n",
+        "#!/bin/sh\nif [ -n \"$ADF_PR_NUMBER\" ]; then {PR_GATE_STDIN_DRAIN}fi\nenv > {}\n\
+         if [ -n \"$ADF_PR_NUMBER\" ]; then\n  \
+           if env | grep '^ADF_PR_' > {pr_tmp} && [ -s {pr_tmp} ]; then mv {pr_tmp} {pr_dump}; else rm -f {pr_tmp}; exit 1; fi\n\
+         else\n  \
+           if env | grep '^ADF_PUSH_' > {push_tmp} && [ -s {push_tmp} ]; then mv {push_tmp} {push_dump}; else rm -f {push_tmp}; exit 1; fi\n\
+         fi\n",
         all_dump.display(),
-        pr_dump.display(),
-        push_dump.display(),
+        pr_tmp = pr_dump_tmp.display(),
+        pr_dump = pr_dump.display(),
+        push_tmp = push_dump_tmp.display(),
+        push_dump = push_dump.display(),
     );
     std::fs::write(&script_path, script_body).unwrap();
     #[cfg(unix)]
@@ -2245,22 +2262,16 @@ async fn handle_review_pr_injects_per_agent_env_correctly() {
     let mut orch = AgentOrchestrator::new(config).unwrap();
     orch.handle_review_pr(review_pr_task()).await.unwrap();
 
-    // Allow agents time to spawn before polling
-    tokio::time::sleep(Duration::from_secs(2)).await;
-
-    for i in 0..600 {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        orch.poll_agent_exits().await;
-        if pr_dump.exists() && push_dump.exists() {
-            break;
-        }
-        if i == 100 {
-            eprintln!(
-                "Still waiting after 5s. Active agents: {:?}",
-                orch.active_agents.keys().collect::<Vec<_>>()
-            );
-        }
-    }
+    assert!(
+        poll_until_path_exists(&mut orch, &pr_dump, Duration::from_secs(10)).await,
+        "pr env dump not written to {} within 10s",
+        pr_dump.display()
+    );
+    assert!(
+        poll_until_path_exists(&mut orch, &push_dump, Duration::from_secs(10)).await,
+        "push env dump not written to {} within 10s",
+        push_dump.display()
+    );
 
     let pr = std::fs::read_to_string(&pr_dump).unwrap_or_default();
     let push = std::fs::read_to_string(&push_dump).unwrap_or_default();
