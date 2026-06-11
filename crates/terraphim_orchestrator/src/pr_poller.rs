@@ -228,6 +228,67 @@ impl AutoMergeExecutor for GiteaPrTracker {
     }
 }
 
+/// Primary blocker preventing auto-merge enqueue (Refs terraphim-ai#2465).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoMergeBlockerKind {
+    StatusMissing,
+    StatusPending,
+    StatusFailed,
+    StatusFault,
+    ConfidenceLow,
+    PolicyP0,
+    PolicyP1,
+    PolicyCriteria,
+    PolicyDiffCap,
+    PolicyAuthor,
+    Other,
+}
+
+impl std::fmt::Display for AutoMergeBlockerKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::StatusMissing => write!(f, "status_missing"),
+            Self::StatusPending => write!(f, "status_pending"),
+            Self::StatusFailed => write!(f, "status_failed"),
+            Self::StatusFault => write!(f, "status_fault"),
+            Self::ConfidenceLow => write!(f, "confidence_low"),
+            Self::PolicyP0 => write!(f, "policy_p0"),
+            Self::PolicyP1 => write!(f, "policy_p1"),
+            Self::PolicyCriteria => write!(f, "policy_criteria"),
+            Self::PolicyDiffCap => write!(f, "policy_diff_cap"),
+            Self::PolicyAuthor => write!(f, "policy_author"),
+            Self::Other => write!(f, "other"),
+        }
+    }
+}
+
+/// Classify a human-readable gate failure reason (Refs terraphim-ai#2465).
+pub fn classify_blocker(reason: &str) -> AutoMergeBlockerKind {
+    if reason.contains("required status(es) not posted") {
+        AutoMergeBlockerKind::StatusMissing
+    } else if reason.contains("still pending") {
+        AutoMergeBlockerKind::StatusPending
+    } else if reason.contains("failed on head") {
+        AutoMergeBlockerKind::StatusFailed
+    } else if reason.contains("status-gate fault") {
+        AutoMergeBlockerKind::StatusFault
+    } else if reason.starts_with("confidence ") {
+        AutoMergeBlockerKind::ConfidenceLow
+    } else if reason.contains("P0 finding") {
+        AutoMergeBlockerKind::PolicyP0
+    } else if reason.contains("P1 finding") {
+        AutoMergeBlockerKind::PolicyP1
+    } else if reason.contains("unchecked acceptance criteria") {
+        AutoMergeBlockerKind::PolicyCriteria
+    } else if reason.contains("diff size") {
+        AutoMergeBlockerKind::PolicyDiffCap
+    } else if reason.contains("not a recognised agent") {
+        AutoMergeBlockerKind::PolicyAuthor
+    } else {
+        AutoMergeBlockerKind::Other
+    }
+}
+
 /// Outcome of applying the auto-merge policy to a single PR.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EvaluationOutcome {
@@ -235,7 +296,10 @@ pub enum EvaluationOutcome {
     Merge { head_sha: String },
     /// At least one gate failed. The reason is a short human-readable string
     /// suitable for logging or posting back to the PR.
-    HumanReviewNeeded { reason: String },
+    HumanReviewNeeded {
+        reason: String,
+        blocker_kind: AutoMergeBlockerKind,
+    },
     /// Below-threshold confidence with no P0 findings and an otherwise clean
     /// gate (CONDITIONAL). Eligible for a bounded autonomous remediation loop
     /// (Gitea terraphim-ai#2264). `verdict_excerpt` is the verbatim reviewer
@@ -341,6 +405,7 @@ pub fn evaluate_pr_verdict(
                     "required status(es) not posted on head: {}",
                     missing.join(", ")
                 ),
+                blocker_kind: AutoMergeBlockerKind::StatusMissing,
             };
         }
         PrGateDecision::AwaitingChecks { pending } => {
@@ -349,6 +414,7 @@ pub fn evaluate_pr_verdict(
                     "required status(es) still pending on head: {}",
                     pending.join(", ")
                 ),
+                blocker_kind: AutoMergeBlockerKind::StatusPending,
             };
         }
         PrGateDecision::BlockedByFailedChecks { failed } => {
@@ -361,11 +427,13 @@ pub fn evaluate_pr_verdict(
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),
+                blocker_kind: AutoMergeBlockerKind::StatusFailed,
             };
         }
         PrGateDecision::FactoryFault { error } => {
             return EvaluationOutcome::HumanReviewNeeded {
                 reason: format!("status-gate fault: {error}"),
+                blocker_kind: AutoMergeBlockerKind::StatusFault,
             };
         }
     }
@@ -428,7 +496,10 @@ pub fn evaluate_pr_verdict(
                     confidence: verdict.confidence,
                 }
             } else {
-                EvaluationOutcome::HumanReviewNeeded { reason }
+                EvaluationOutcome::HumanReviewNeeded {
+                    reason: reason.clone(),
+                    blocker_kind: classify_blocker(&reason),
+                }
             }
         }
     }
@@ -1044,7 +1115,11 @@ mod tests {
         let required = vec!["adf/test".to_string()];
         let out = evaluate_pr_verdict(&p, &[], &[], &AutoMergeCriteria::default(), &required);
         match out {
-            EvaluationOutcome::HumanReviewNeeded { reason } => {
+            EvaluationOutcome::HumanReviewNeeded {
+                reason,
+                blocker_kind,
+            } => {
+                assert_eq!(blocker_kind, AutoMergeBlockerKind::StatusMissing);
                 assert!(reason.contains("adf/test"), "reason was: {reason}");
                 assert!(reason.contains("not posted"), "reason was: {reason}");
             }
@@ -1281,7 +1356,11 @@ mod tests {
         let c = comment(4, PR_REVIEWER_LOGIN, &body, "2026-01-02T00:00:00Z");
         let out = evaluate_pr_verdict(&p, &[c], &[], &AutoMergeCriteria::default(), &[]);
         match out {
-            EvaluationOutcome::HumanReviewNeeded { reason } => {
+            EvaluationOutcome::HumanReviewNeeded {
+                reason,
+                blocker_kind,
+            } => {
+                assert_eq!(blocker_kind, AutoMergeBlockerKind::PolicyDiffCap);
                 assert!(reason.contains("diff size"), "got {reason}");
             }
             other => panic!("expected HumanReviewNeeded (diff cap), got {other:?}"),
@@ -1311,7 +1390,11 @@ mod tests {
         let c2 = comment(6, PR_REVIEWER_LOGIN, &body_clean, "2026-01-02T00:00:00Z");
         let out2 = evaluate_pr_verdict(&p, &[c2], &[], &AutoMergeCriteria::default(), &[]);
         match out2 {
-            EvaluationOutcome::HumanReviewNeeded { reason } => {
+            EvaluationOutcome::HumanReviewNeeded {
+                reason,
+                blocker_kind,
+            } => {
+                assert_eq!(blocker_kind, AutoMergeBlockerKind::PolicyAuthor);
                 assert!(reason.contains("not a recognised agent"), "got {reason}");
             }
             other => panic!("expected HumanReviewNeeded (author), got {other:?}"),
@@ -1341,7 +1424,11 @@ mod tests {
             &required,
         );
         match out {
-            EvaluationOutcome::HumanReviewNeeded { reason } => {
+            EvaluationOutcome::HumanReviewNeeded {
+                reason,
+                blocker_kind,
+            } => {
+                assert_eq!(blocker_kind, AutoMergeBlockerKind::StatusFailed);
                 assert!(reason.contains("failed"), "got {reason}");
             }
             other => panic!("expected HumanReviewNeeded (status), got {other:?}"),
