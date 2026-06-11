@@ -1423,7 +1423,7 @@ async fn merge_pr_with_transient_retry<T: pr_poller::AutoMergeExecutor + ?Sized>
     pr_number: u64,
 ) -> Result<pr_poller::MergeOutcome, String> {
     let mut last_err = String::new();
-    for attempt in 0..MERGE_BUSY_MAX_ATTEMPTS {
+    for (attempt, delay) in MERGE_BUSY_BACKOFF_SECS.iter().copied().enumerate() {
         match tracker.merge_pr(pr_number).await {
             Ok(outcome) => return Ok(outcome),
             Err(e) => {
@@ -1438,7 +1438,6 @@ async fn merge_pr_with_transient_retry<T: pr_poller::AutoMergeExecutor + ?Sized>
                     );
                     match poll_until_merge_ready(tracker, pr_number, attempt).await {
                         Ok(()) => {
-                            let delay = MERGE_BUSY_BACKOFF_SECS[attempt];
                             tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
                             last_err = e;
                             continue;
