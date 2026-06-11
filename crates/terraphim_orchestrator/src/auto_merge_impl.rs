@@ -1462,10 +1462,7 @@ async fn poll_until_merge_ready<T: pr_poller::AutoMergeExecutor + ?Sized>(
     pr_number: u64,
     attempt: usize,
 ) -> Result<(), String> {
-    let delay = MERGE_BUSY_BACKOFF_SECS
-        .get(attempt)
-        .copied()
-        .unwrap_or(32);
+    let delay = MERGE_BUSY_BACKOFF_SECS.get(attempt).copied().unwrap_or(32);
     let mut last_state = String::from("unknown");
     for _ in 0..MERGE_BUSY_POLLS_PER_ROUND {
         let state = tracker.get_pr_merge_state(pr_number).await?;
@@ -1501,7 +1498,9 @@ fn mergeable_state_is_conflicting(state: &str) -> bool {
 /// Classify a [`pr_poller::AutoMergeExecutor::merge_pr`] error as Gitea's
 /// merge-lock-busy transient (`405` + `Please try again later`).
 fn is_merge_busy_error(error: &str) -> bool {
-    error.to_ascii_lowercase().contains("please try again later")
+    error
+        .to_ascii_lowercase()
+        .contains("please try again later")
 }
 
 /// Classify a [`pr_poller::AutoMergeExecutor::merge_pr`] error as the transient

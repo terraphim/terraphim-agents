@@ -212,7 +212,10 @@ impl AutoMergeExecutor for RecordingExecutor {
         let reply = if replies.len() > 1 {
             replies.remove(0)
         } else {
-            replies.first().cloned().expect("merge_replies must not be empty")
+            replies
+                .first()
+                .cloned()
+                .expect("merge_replies must not be empty")
         };
         match reply {
             MergeReply::Ok {
@@ -233,7 +236,10 @@ impl AutoMergeExecutor for RecordingExecutor {
         if states.len() > 1 {
             Ok(states.remove(0))
         } else {
-            Ok(states.first().cloned().expect("merge_state_replies must not be empty"))
+            Ok(states
+                .first()
+                .cloned()
+                .expect("merge_state_replies must not be empty"))
         }
     }
 
@@ -755,9 +761,12 @@ async fn auto_merge_busy_exhausted_opens_single_failure_issue() {
 
     let exec = Arc::clone(&executor);
     let handle = tokio::spawn(async move {
-        orch.handle_auto_merge_for_project(auto_merge_task(809, PROJECT, "cafebabe"), exec.as_ref())
-            .await
-            .expect("handler returns Ok(()) after exhausting retries");
+        orch.handle_auto_merge_for_project(
+            auto_merge_task(809, PROJECT, "cafebabe"),
+            exec.as_ref(),
+        )
+        .await
+        .expect("handler returns Ok(()) after exhausting retries");
         orch
     });
     tokio::time::advance(std::time::Duration::from_secs(120)).await;

@@ -863,7 +863,10 @@ impl GiteaTracker {
             });
         }
         let raw: serde_json::Value = response.json().await.map_err(TrackerError::Http)?;
-        let mergeable = raw.get("mergeable").and_then(|v| v.as_bool()).unwrap_or(false);
+        let mergeable = raw
+            .get("mergeable")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let mergeable_state = raw
             .get("mergeable_state")
             .and_then(|v| v.as_str())
