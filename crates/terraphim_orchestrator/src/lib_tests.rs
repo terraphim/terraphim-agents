@@ -16,6 +16,26 @@ fn project_key(project: &str, name: &str) -> (String, String) {
     (project.to_string(), name.to_string())
 }
 
+/// Poll agent exits until `path` exists or `timeout` elapses.
+///
+/// Spawn tests that wait for a child script to write output need a generous
+/// budget under `cargo test --workspace --lib` parallel load (native-ci).
+async fn poll_until_path_exists(
+    orch: &mut AgentOrchestrator,
+    path: &std::path::Path,
+    timeout: std::time::Duration,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    while tokio::time::Instant::now() < deadline {
+        orch.poll_agent_exits().await;
+        if path.exists() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    false
+}
+
 fn test_config() -> OrchestratorConfig {
     OrchestratorConfig {
         project_sources: Vec::new(),
@@ -1982,18 +2002,15 @@ async fn reviewpr_dispatch_sets_env_vars() {
             .contains_key(&project_key("alpha", "pr-reviewer"))
     );
 
-    // Poll for the script to exit and for the child process reaper to
-    // drop it out of active_agents, then read the env dump it wrote.
-    for _ in 0..40 {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        orch.poll_agent_exits().await;
-        if dump_path.exists() {
-            break;
-        }
-    }
+    // Poll for the script to exit under parallel workspace test load (native-ci).
+    assert!(
+        poll_until_path_exists(&mut orch, &dump_path, Duration::from_secs(10)).await,
+        "env dump not written to {} within 10s",
+        dump_path.display()
+    );
 
     let dump = std::fs::read_to_string(&dump_path)
-        .unwrap_or_else(|e| panic!("env dump not written to {}: {e}", dump_path.display()));
+        .unwrap_or_else(|e| panic!("env dump not readable at {}: {e}", dump_path.display()));
     assert!(
         dump.contains("ADF_PR_NUMBER=641"),
         "ADF_PR_NUMBER missing from dump:\n{dump}"
