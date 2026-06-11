@@ -421,6 +421,56 @@ async fn auto_merge_failure_opens_adf_issue() {
     );
 }
 
+// -------- Test 3b: transient "checks not green" merge error files NO issue --------
+
+/// terraphim-agents#31: Gitea rejects a merge against a protected branch whose
+/// required status checks are not yet all green with `405 Method Not Allowed`
+/// and the body `{"message":"Not all required status checks successful"}`. That
+/// is a transient, self-resolving condition (CI still running), NOT a fault a
+/// human must investigate. The handler must leave the PR open WITHOUT opening
+/// an `[ADF] Auto-merge failed` tracking issue, and must not enqueue a
+/// post-merge gate. A later tick retries once the checks pass.
+#[tokio::test]
+async fn auto_merge_checks_not_green_does_not_open_adf_issue() {
+    let mut orch =
+        AgentOrchestrator::new(minimal_config(tempfile::tempdir().unwrap().keep())).unwrap();
+
+    // Verbatim shape of the production error from issues #28/#30/#31.
+    let executor = RecordingExecutor::new(
+        vec![pr(311, "291a34e3", 42)],
+        MergeReply::Err(
+            "Gitea merge_pull error 405 Method Not Allowed on PR 311: \
+             {\"message\":\"Not all required status checks successful\",\
+             \"url\":\"https://git.terraphim.cloud/api/swagger\"}"
+                .to_string(),
+        ),
+    );
+
+    orch.handle_auto_merge_for_project(auto_merge_task(311, PROJECT, "291a34e3"), &executor)
+        .await
+        .expect("handler returns Ok(()) on a transient checks-not-green merge error");
+
+    // The merge was attempted exactly once.
+    assert_eq!(
+        executor.merge_calls(),
+        vec![MergeCall { pr_number: 311 }],
+        "handler must attempt the merge once before deferring"
+    );
+
+    // No [ADF] issue: this condition resolves itself; escalating to a human is noise.
+    assert!(
+        executor.failure_issues().is_empty(),
+        "a not-yet-green required-checks merge rejection must NOT open an [ADF] issue"
+    );
+
+    // No post-merge gate: nothing was merged.
+    assert_eq!(
+        post_merge_depth(&orch),
+        0,
+        "a deferred merge must not enqueue PostMergeTestGate"
+    );
+}
+
 // -------- Test 4: success marks dedupe set so subsequent polls skip --------
 
 #[tokio::test]

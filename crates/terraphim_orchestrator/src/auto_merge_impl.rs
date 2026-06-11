@@ -784,6 +784,25 @@ impl AgentOrchestrator {
                 Ok(())
             }
             Err(e) => {
+                // A merge rejected solely because the branch's required status
+                // checks are not yet all green is a transient, self-resolving
+                // condition (CI still running or a check pending) -- not a fault
+                // a human must investigate. Mirror the #2174 merge-time abort:
+                // log at info, leave the PR open for a later tick to retry once
+                // the checks pass, and do NOT open an [ADF] tracking issue
+                // (Gitea terraphim-agents#31). Retry happens naturally because
+                // the in-memory enqueue dedupe resets across ticks/restarts.
+                if is_checks_pending_merge_error(&e) {
+                    info!(
+                        pr_number,
+                        project = %project,
+                        head = %head_sha,
+                        "AutoMerge deferred: required status checks not yet successful; \
+                         leaving PR open for retry (no [ADF] issue)"
+                    );
+                    return Ok(());
+                }
+
                 warn!(
                     pr_number,
                     project = %project,
@@ -1386,5 +1405,64 @@ impl AgentOrchestrator {
         );
 
         Ok(())
+    }
+}
+
+/// Classify a [`pr_poller::AutoMergeExecutor::merge_pr`] error as the transient
+/// "required status checks not yet successful" condition.
+///
+/// Gitea rejects a merge against a protected branch whose required status
+/// checks are not all green with `405 Method Not Allowed` and the body
+/// `{"message":"Not all required status checks successful", ...}`. This is an
+/// expected, self-resolving state, NOT a fault a human must investigate, so the
+/// AutoMerge handler defers instead of opening an `[ADF]` issue (Gitea
+/// terraphim-agents#31).
+///
+/// Matching is on the specific Gitea message substring (case-insensitive) so a
+/// genuine `405` for any other reason (merge style disallowed, branch
+/// otherwise protected) still escalates to a human.
+fn is_checks_pending_merge_error(error: &str) -> bool {
+    error
+        .to_ascii_lowercase()
+        .contains("not all required status checks successful")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_checks_pending_merge_error;
+
+    #[test]
+    fn classifies_verbatim_gitea_checks_not_green_405() {
+        // Exact shape produced by terraphim_tracker::GiteaTracker::merge_pull
+        // and seen in issues #28/#30/#31.
+        let err = "Gitea merge_pull error 405 Method Not Allowed on PR 27: \
+                   {\"message\":\"Not all required status checks successful\",\
+                   \"url\":\"https://git.terraphim.cloud/api/swagger\"}";
+        assert!(is_checks_pending_merge_error(err));
+    }
+
+    #[test]
+    fn classification_is_case_insensitive() {
+        let err = "NOT ALL REQUIRED STATUS CHECKS SUCCESSFUL";
+        assert!(is_checks_pending_merge_error(err));
+    }
+
+    #[test]
+    fn does_not_classify_merge_conflict_409() {
+        let err = "Gitea merge_pull error 409 on PR 303: Please resolve merge conflicts";
+        assert!(!is_checks_pending_merge_error(err));
+    }
+
+    #[test]
+    fn does_not_classify_other_405_reasons() {
+        // A 405 for a different protected-branch reason must still escalate.
+        let err = "Gitea merge_pull error 405 Method Not Allowed on PR 9: \
+                   {\"message\":\"This merge style is not allowed for this repository\"}";
+        assert!(!is_checks_pending_merge_error(err));
+    }
+
+    #[test]
+    fn does_not_classify_empty_error() {
+        assert!(!is_checks_pending_merge_error(""));
     }
 }
