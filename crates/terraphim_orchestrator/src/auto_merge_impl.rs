@@ -239,12 +239,16 @@ impl AgentOrchestrator {
                         head_sha,
                     });
                 }
-                pr_poller::EvaluationOutcome::HumanReviewNeeded { reason } => {
+                pr_poller::EvaluationOutcome::HumanReviewNeeded {
+                    reason,
+                    blocker_kind,
+                } => {
                     tracing::info!(
                         project = %project_id,
                         pr = pr.number,
+                        blocker_kind = %blocker_kind,
                         reason = %reason,
-                        "PR requires human review"
+                        "PR blocked from auto-merge"
                     );
                 }
                 pr_poller::EvaluationOutcome::Remediate {
