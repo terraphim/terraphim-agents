@@ -30,6 +30,33 @@ impl Default for PrGateEvidenceLimits {
     }
 }
 
+/// Coarse PR change classification used to calibrate gate instructions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrChangeKind {
+    /// No changed-file list available.
+    Unknown,
+    /// Only documentation or markdown artefacts.
+    DocOnly,
+    /// Only configuration/agent template files (TOML, JSON, ADF setup).
+    ConfigOnly,
+    /// Configuration and documentation only — no application source code.
+    Infrastructure,
+    /// Contains application or library source code.
+    Code,
+}
+
+impl PrChangeKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::DocOnly => "doc_only",
+            Self::ConfigOnly => "config_only",
+            Self::Infrastructure => "infrastructure",
+            Self::Code => "code",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrGateEvidencePack {
     pub pr_number: u64,
@@ -43,6 +70,9 @@ pub struct PrGateEvidencePack {
     pub linked_issue: Option<LinkedIssueEvidence>,
     pub matched_concepts: Vec<String>,
     pub relevant_context: Vec<RelevantContextChunk>,
+    pub change_kind: PrChangeKind,
+    /// True when diff evidence was bounded (line cap) for prompt size.
+    pub evidence_truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,6 +121,8 @@ pub async fn build_pr_gate_evidence_pack(
         git_evidence.diff_excerpt
     );
 
+    let change_kind = classify_pr_change(&git_evidence.changed_files);
+
     Ok(PrGateEvidencePack {
         pr_number: req.pr_number,
         project: req.project.clone(),
@@ -99,10 +131,12 @@ pub async fn build_pr_gate_evidence_pack(
         head_sha: req.head_sha.clone(),
         diff_loc: req.diff_loc,
         changed_files: git_evidence.changed_files,
-        diff_excerpt: git_evidence.diff_excerpt,
+        diff_excerpt: git_evidence.diff_excerpt.clone(),
         linked_issue,
         matched_concepts: extract_builtin_concepts(&text_for_matching),
         relevant_context: Vec::new(),
+        change_kind,
+        evidence_truncated: git_evidence.evidence_truncated,
     })
 }
 
@@ -110,6 +144,7 @@ pub async fn build_pr_gate_evidence_pack(
 struct GitEvidence {
     changed_files: Vec<String>,
     diff_excerpt: String,
+    evidence_truncated: bool,
 }
 
 impl GitEvidence {
@@ -117,6 +152,7 @@ impl GitEvidence {
         Self {
             changed_files: Vec::new(),
             diff_excerpt: format!("Diff unavailable: {reason}"),
+            evidence_truncated: false,
         }
     }
 }
@@ -151,9 +187,12 @@ async fn collect_git_evidence(
     for range in ranges {
         match git_output(working_dir, &["diff", "--no-ext-diff", &range]).await {
             Ok(diff) if !diff.trim().is_empty() => {
+                let (diff_excerpt, evidence_truncated) =
+                    limit_lines_with_truncation_flag(&diff, limits.max_diff_lines);
                 return Ok(GitEvidence {
                     changed_files: extract_changed_files(&diff),
-                    diff_excerpt: limit_lines(&diff, limits.max_diff_lines),
+                    diff_excerpt,
+                    evidence_truncated,
                 });
             }
             Ok(_) => {
@@ -171,6 +210,7 @@ async fn collect_git_evidence(
             "Diff unavailable: {}",
             last_error.unwrap_or_else(|| "no usable git diff range".to_string())
         ),
+        evidence_truncated: false,
     })
 }
 
@@ -285,16 +325,80 @@ pub fn extract_issue_number(text: &str) -> Option<u64> {
 }
 
 pub fn limit_lines(text: &str, max_lines: usize) -> String {
+    limit_lines_with_truncation_flag(text, max_lines).0
+}
+
+pub fn limit_lines_with_truncation_flag(text: &str, max_lines: usize) -> (String, bool) {
     let mut lines = text.lines();
     let mut out = lines
         .by_ref()
         .take(max_lines)
         .collect::<Vec<_>>()
         .join("\n");
-    if lines.next().is_some() {
+    let truncated = lines.next().is_some();
+    if truncated {
         out.push_str("\n[diff truncated]");
     }
-    out
+    (out, truncated)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChangedFileCategory {
+    Doc,
+    Config,
+    Code,
+}
+
+fn categorize_changed_file(path: &str) -> ChangedFileCategory {
+    let lower = path.to_lowercase();
+    if lower.ends_with(".md")
+        || lower.ends_with(".txt")
+        || lower.ends_with(".rst")
+        || lower.starts_with("docs/")
+        || lower.contains("/docs/")
+    {
+        return ChangedFileCategory::Doc;
+    }
+    if lower.ends_with(".toml")
+        || lower.ends_with(".json")
+        || lower.ends_with(".yaml")
+        || lower.ends_with(".yml")
+        || lower.starts_with("scripts/adf-setup/")
+        || lower.contains("/adf-setup/")
+    {
+        return ChangedFileCategory::Config;
+    }
+    ChangedFileCategory::Code
+}
+
+pub fn classify_pr_change(changed_files: &[String]) -> PrChangeKind {
+    if changed_files.is_empty() {
+        return PrChangeKind::Unknown;
+    }
+
+    let mut has_code = false;
+    let mut has_config = false;
+    let mut has_doc = false;
+
+    for file in changed_files {
+        match categorize_changed_file(file) {
+            ChangedFileCategory::Code => has_code = true,
+            ChangedFileCategory::Config => has_config = true,
+            ChangedFileCategory::Doc => has_doc = true,
+        }
+    }
+
+    if has_code {
+        PrChangeKind::Code
+    } else if has_config && has_doc {
+        PrChangeKind::Infrastructure
+    } else if has_config {
+        PrChangeKind::ConfigOnly
+    } else if has_doc {
+        PrChangeKind::DocOnly
+    } else {
+        PrChangeKind::Unknown
+    }
 }
 
 fn extract_builtin_concepts(text: &str) -> Vec<String> {
@@ -337,6 +441,8 @@ pub fn fallback_evidence_pack(req: &ReviewPrRequest, reason: &str) -> PrGateEvid
         }),
         matched_concepts: extract_builtin_concepts(&req.title),
         relevant_context: Vec::new(),
+        change_kind: PrChangeKind::Unknown,
+        evidence_truncated: false,
     }
 }
 
@@ -363,6 +469,45 @@ mod tests {
     fn limit_lines_marks_truncation() {
         let limited = limit_lines("a\nb\nc", 2);
         assert_eq!(limited, "a\nb\n[diff truncated]");
+    }
+
+    #[test]
+    fn limit_lines_with_truncation_flag_reports_flag() {
+        let (text, truncated) = limit_lines_with_truncation_flag("a\nb\nc", 2);
+        assert!(truncated);
+        assert!(text.contains("[diff truncated]"));
+        let (_, not_truncated) = limit_lines_with_truncation_flag("a\nb", 3);
+        assert!(!not_truncated);
+    }
+
+    #[test]
+    fn classify_pr_change_detects_config_only_toml() {
+        let files = vec![
+            "scripts/adf-setup/agents/pr-reviewer.toml".to_string(),
+            "scripts/adf-setup/agents/pr-validator.toml".to_string(),
+        ];
+        assert_eq!(classify_pr_change(&files), PrChangeKind::ConfigOnly);
+    }
+
+    #[test]
+    fn classify_pr_change_detects_doc_only() {
+        let files = vec!["docs/adf/operations.md".to_string()];
+        assert_eq!(classify_pr_change(&files), PrChangeKind::DocOnly);
+    }
+
+    #[test]
+    fn classify_pr_change_detects_code_changes() {
+        let files = vec!["crates/terraphim_orchestrator/src/lib.rs".to_string()];
+        assert_eq!(classify_pr_change(&files), PrChangeKind::Code);
+    }
+
+    #[test]
+    fn classify_pr_change_detects_infrastructure_mix() {
+        let files = vec![
+            "scripts/adf-setup/agents/pr-reviewer.toml".to_string(),
+            ".docs/adf/2334/validation-report.md".to_string(),
+        ];
+        assert_eq!(classify_pr_change(&files), PrChangeKind::Infrastructure);
     }
 
     #[test]

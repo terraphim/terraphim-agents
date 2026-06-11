@@ -1,6 +1,6 @@
 //! Gate-specific prompt rendering for native PR gate producers.
 
-use crate::pr_gate_context::PrGateEvidencePack;
+use crate::pr_gate_context::{PrChangeKind, PrGateEvidencePack};
 use crate::pr_gate_result::PrGateMeta;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,18 +43,43 @@ impl PrGateKind {
         }
     }
 
-    fn instructions(self) -> &'static str {
+    fn instructions(self, change_kind: PrChangeKind) -> String {
         match self {
-            Self::Review => {
-                "Assess structural correctness, security, behavioural regressions, maintainability, and missing tests. Findings must be ordered by severity."
-            }
+            Self::Review => review_instructions(change_kind),
             Self::Validation => {
-                "Validate the change against the linked issue, stated acceptance criteria, user-visible behaviour, and release readiness."
+                "Validate the change against the linked issue, stated acceptance criteria, user-visible behaviour, and release readiness.".to_string()
             }
             Self::Verification => {
-                "Verify implementation evidence against design intent, changed files, test evidence, and the canonical PR gate result contract."
+                "Verify implementation evidence against design intent, changed files, test evidence, and the canonical PR gate result contract.".to_string()
             }
         }
+    }
+}
+
+fn review_instructions(change_kind: PrChangeKind) -> String {
+    let base = "Assess structural correctness, security, behavioural regressions, and maintainability. Findings must be ordered by severity.";
+    let calibration = match change_kind {
+        PrChangeKind::ConfigOnly => {
+            "This PR changes only configuration or ADF agent templates. Do not require unit tests, Rust compilation evidence, or application code changes. Assess config correctness, consistency with orchestrator PR gate contracts, and operational safety only."
+        }
+        PrChangeKind::DocOnly => {
+            "This PR changes only documentation. Do not require unit tests or code implementation evidence. Assess documentation accuracy, completeness, and consistency with the linked issue."
+        }
+        PrChangeKind::Infrastructure => {
+            "This PR changes only configuration and documentation — no application source code. Do not require unit tests or Rust compilation evidence. Assess operational correctness and documentation accuracy only."
+        }
+        PrChangeKind::Code | PrChangeKind::Unknown => {
+            "When application source code changes, assess missing tests and behavioural regressions in the provided diff evidence."
+        }
+    };
+    format!("{base}\n{calibration}")
+}
+
+fn truncation_guidance(evidence_truncated: bool) -> &'static str {
+    if evidence_truncated {
+        "evidence_truncated=true: diff evidence was bounded for prompt size. Truncation alone is NOT a blocking finding — report at most concerns for truncation. Only block on issues visible in the provided excerpt or other explicit evidence."
+    } else {
+        "evidence_truncated=false: diff excerpt is complete within orchestrator bounds."
     }
 }
 
@@ -91,6 +116,9 @@ pub fn build_pr_gate_prompt(
         .map(|issue| format!("#{} - {}", issue.number, issue.title))
         .unwrap_or_else(|| "No linked issue evidence available".to_string());
 
+    let instructions = gate.instructions(evidence.change_kind);
+    let truncation = truncation_guidance(evidence.evidence_truncated);
+
     format!(
         r#"You are a bounded PR gate report producer.
 
@@ -108,6 +136,10 @@ Rules:
 
 Gate-specific instructions:
 {instructions}
+
+Evidence quality:
+- PR change classification: {change_kind}
+- {truncation}
 
 PR metadata:
 - Project: {project}
@@ -154,7 +186,9 @@ Required final block shape:
         gate_title = gate.title(),
         agent = &meta.agent_name,
         context = &meta.context,
-        instructions = gate.instructions(),
+        instructions = instructions,
+        change_kind = evidence.change_kind.label(),
+        truncation = truncation,
         project = &evidence.project,
         pr_number = meta.pr_number,
         title = &evidence.title,
@@ -171,7 +205,7 @@ Required final block shape:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pr_gate_context::PrGateEvidencePack;
+    use crate::pr_gate_context::{PrChangeKind, PrGateEvidencePack};
     use crate::pr_gate_result::PrGateMeta;
 
     fn evidence() -> PrGateEvidencePack {
@@ -187,6 +221,16 @@ mod tests {
             linked_issue: None,
             matched_concepts: vec!["PrGateResult".to_string()],
             relevant_context: Vec::new(),
+            change_kind: PrChangeKind::Code,
+            evidence_truncated: false,
+        }
+    }
+
+    fn config_evidence() -> PrGateEvidencePack {
+        PrGateEvidencePack {
+            changed_files: vec!["scripts/adf-setup/agents/pr-reviewer.toml".to_string()],
+            change_kind: PrChangeKind::ConfigOnly,
+            ..evidence()
         }
     }
 
@@ -246,5 +290,25 @@ mod tests {
         assert!(prompt.contains("\"agent\": \"renamed-gate\""));
         assert!(prompt.contains("\"context\": \"adf/renamed-gate\""));
         assert!(!prompt.contains("pass|concerns|fail"));
+    }
+
+    #[test]
+    fn prompt_calibrates_config_only_reviewer() {
+        let meta = meta("pr-reviewer", "adf/pr-reviewer");
+        let prompt = build_pr_gate_prompt(PrGateKind::Review, &meta, &config_evidence());
+        assert!(prompt.contains("PR change classification: config_only"));
+        assert!(prompt.contains("Do not require unit tests"));
+        assert!(prompt.contains("ADF agent templates"));
+    }
+
+    #[test]
+    fn prompt_includes_truncation_honesty_when_bounded() {
+        let mut pack = evidence();
+        pack.evidence_truncated = true;
+        pack.diff_excerpt.push_str("\n[diff truncated]");
+        let meta = meta("pr-reviewer", "adf/pr-reviewer");
+        let prompt = build_pr_gate_prompt(PrGateKind::Review, &meta, &pack);
+        assert!(prompt.contains("evidence_truncated=true"));
+        assert!(prompt.contains("Truncation alone is NOT a blocking finding"));
     }
 }
