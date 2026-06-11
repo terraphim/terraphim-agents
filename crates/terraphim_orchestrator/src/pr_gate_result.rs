@@ -174,11 +174,20 @@ pub fn status_from_gate_result(result: &PrGateResult) -> (terraphim_tracker::Sta
 }
 
 /// Best-effort extraction of the final assistant-visible text from CLI
-/// drain output. The CLI tool name (e.g. `claude`, `opencode`, `pi-rust`)
-/// determines the streaming JSON shape; unknown CLIs fall back to plain
-/// text. Used by the orchestrator when consuming drain logs to find the
+/// drain output. Delegates to [`crate::pr_review::extractor`] for
+/// format-aware parsing (pi-rust `message_update` streams, claude deltas,
+/// opencode parts), then falls back to legacy heuristics when the
+/// extractor returns nothing. Used when consuming drain logs to find the
 /// canonical `adf:gate-result` block.
 pub fn extract_assistant_text(lines: &[String], cli_tool: &str) -> String {
+    if let Some(text) = crate::pr_review::extractor::extract_final_assistant_text(lines, cli_tool)
+    {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+
     let cli = cli_tool.rsplit('/').next().unwrap_or(cli_tool);
     let extracted = if cli.contains("claude") {
         collect_json_text(lines, |value| {
@@ -522,12 +531,60 @@ Trailing prose."#
     #[test]
     fn extract_assistant_text_falls_back_to_plain_text() {
         let lines = vec![
-            "# header".to_string(),
+            "# agent: pr-validator".to_string(),
             String::new(),
             "report line 1".to_string(),
             "report line 2".to_string(),
         ];
         let text = extract_assistant_text(&lines, "unknown-cli");
-        assert_eq!(text, "# header\nreport line 1\nreport line 2");
+        assert_eq!(text, "report line 1\nreport line 2");
+    }
+
+    #[test]
+    fn extract_assistant_text_parses_pi_rust_message_update_stream() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/pr_review/drain_pi_rust_glm_with_verdict.log");
+        let raw = std::fs::read_to_string(&path).expect("read pi-rust fixture");
+        let lines: Vec<String> = raw.lines().map(str::to_string).collect();
+        let text = extract_assistant_text(&lines, "/home/alex/.local/bin/pi-rust");
+        assert!(
+            text.contains("### Summary"),
+            "expected final assistant text, got: {text}"
+        );
+        assert!(
+            text.contains("Confidence Score: 5/5"),
+            "expected verdict body in extracted text"
+        );
+    }
+
+    #[test]
+    fn extract_assistant_text_finds_gate_result_in_pi_rust_stream() {
+        let gate_block = r#"Human validation report.
+
+<!-- adf:gate-result
+{
+  "schema_version": 1,
+  "agent": "pr-validator",
+  "context": "adf/validation",
+  "pr_number": 42,
+  "head_sha": "abc123def4567890abc123def4567890abc123de",
+  "status": "pass",
+  "confidence": 4,
+  "blocking_findings": 0,
+  "summary": "Config-only PR; no blocking issues"
+}
+-->"#;
+        let lines = vec![
+            r#"{"type":"message_update","message":{"role":"assistant","content":[{"type":"thinking","thinking":"internal"}]}}"#
+                .to_string(),
+            format!(
+                r#"{{"type":"message_end","message":{{"role":"assistant","content":[{{"type":"text","text":{}}}]}}}}"#,
+                serde_json::to_string(gate_block).expect("json-escape gate block")
+            ),
+        ];
+        let text = extract_assistant_text(&lines, "pi-rust");
+        let gate = extract_gate_result(&text).expect("gate result in pi-rust stream");
+        assert_eq!(gate.agent, "pr-validator");
+        assert_eq!(gate.blocking_findings, 0);
     }
 }
