@@ -180,8 +180,7 @@ pub fn status_from_gate_result(result: &PrGateResult) -> (terraphim_tracker::Sta
 /// extractor returns nothing. Used when consuming drain logs to find the
 /// canonical `adf:gate-result` block.
 pub fn extract_assistant_text(lines: &[String], cli_tool: &str) -> String {
-    if let Some(text) = crate::pr_review::extractor::extract_final_assistant_text(lines, cli_tool)
-    {
+    if let Some(text) = crate::pr_review::extractor::extract_final_assistant_text(lines, cli_tool) {
         let trimmed = text.trim();
         if !trimmed.is_empty() {
             return trimmed.to_string();
