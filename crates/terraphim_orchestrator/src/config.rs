@@ -535,6 +535,10 @@ pub struct AutoMergeConfig {
     /// `AutoMergeCriteria::min_confidence`. Default 5.
     #[serde(default = "default_auto_merge_min_confidence")]
     pub min_confidence: u8,
+    /// Maximum PR diff size (additions + deletions) eligible for auto-merge.
+    /// Large cleanup PRs count deletions toward this cap. Default 10_000.
+    #[serde(default = "default_auto_merge_max_diff_loc")]
+    pub max_diff_loc: u32,
 }
 
 fn default_auto_merge_max_attempts() -> u32 {
@@ -549,12 +553,17 @@ fn default_auto_merge_min_confidence() -> u8 {
     5
 }
 
+fn default_auto_merge_max_diff_loc() -> u32 {
+    10_000
+}
+
 impl Default for AutoMergeConfig {
     fn default() -> Self {
         Self {
             max_remediation_attempts: default_auto_merge_max_attempts(),
             max_dispatches_per_tick: default_auto_merge_max_dispatches_per_tick(),
             min_confidence: default_auto_merge_min_confidence(),
+            max_diff_loc: default_auto_merge_max_diff_loc(),
         }
     }
 }
@@ -4244,15 +4253,16 @@ max_remediation_attempts = 1
             max_remediation_attempts: 0,
             max_dispatches_per_tick: 7,
             min_confidence: 3,
+            max_diff_loc: 12_000,
         };
         let criteria = AutoMergeCriteria::from(&cfg);
         assert_eq!(criteria.max_remediation_attempts, 0);
         assert_eq!(criteria.min_confidence, 3);
-        // Structural thresholds keep their defaults.
+        assert_eq!(criteria.max_diff_loc, 12_000);
+        // Other structural thresholds keep their defaults.
         let default = AutoMergeCriteria::default();
         assert_eq!(criteria.max_p0, default.max_p0);
         assert_eq!(criteria.max_p1, default.max_p1);
-        assert_eq!(criteria.max_diff_loc, default.max_diff_loc);
         assert_eq!(criteria.require_all_criteria, default.require_all_criteria);
         assert_eq!(criteria.require_agent_author, default.require_agent_author);
     }

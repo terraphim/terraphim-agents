@@ -1091,6 +1091,7 @@ async fn backlog_is_capped_per_tick() {
             max_remediation_attempts: 3,
             max_dispatches_per_tick: 2,
             min_confidence: 5,
+            ..AutoMergeConfig::default()
         },
     );
     let mut orch = AgentOrchestrator::new(cfg).unwrap();
@@ -1155,6 +1156,7 @@ async fn max_attempts_zero_disables_loop() {
             max_remediation_attempts: 0,
             max_dispatches_per_tick: 2,
             min_confidence: 5,
+            ..AutoMergeConfig::default()
         },
     );
     let criteria = AutoMergeCriteria::from(cfg.auto_merge.as_ref().unwrap());
