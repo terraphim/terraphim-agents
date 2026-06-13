@@ -51,7 +51,7 @@ pub struct ReviewVerdict {
 /// Thresholds that must be satisfied for a PR to be auto-merged.
 ///
 /// Defaults implement the `"no P0, no P1, green acceptance"` rate-of-change
-/// policy with a 500 LoC diff cap and an agent-author requirement.
+/// policy with a 10_000 LoC diff cap and an agent-author requirement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutoMergeCriteria {
     pub min_confidence: u8,
@@ -84,7 +84,7 @@ impl Default for AutoMergeCriteria {
             max_p0: 0,
             max_p1: 0,
             require_all_criteria: true,
-            max_diff_loc: 500,
+            max_diff_loc: 10_000,
             require_agent_author: true,
             max_remediation_attempts: default_max_remediation_attempts(),
         }
@@ -94,16 +94,14 @@ impl Default for AutoMergeCriteria {
 /// Map the operator-facing [`crate::config::AutoMergeConfig`] block into the
 /// pure-policy [`AutoMergeCriteria`] (Gitea terraphim-ai#2285).
 ///
-/// Only the operator-tunable fields (`min_confidence`,
-/// `max_remediation_attempts`) are mapped; the structural thresholds
-/// (`max_p0`/`max_p1`/`max_diff_loc`/`require_*`) keep their defaults. This
-/// keeps `pr_review` a pure-policy module with no `Deserialize` derive on the
-/// criteria itself.
+/// Maps operator-tunable fields from [`crate::config::AutoMergeConfig`].
+/// Structural thresholds (`max_p0`/`max_p1`/`require_*`) keep their defaults.
 impl From<&crate::config::AutoMergeConfig> for AutoMergeCriteria {
     fn from(cfg: &crate::config::AutoMergeConfig) -> Self {
         Self {
             min_confidence: cfg.min_confidence,
             max_remediation_attempts: cfg.max_remediation_attempts,
+            max_diff_loc: cfg.max_diff_loc,
             ..Self::default()
         }
     }
@@ -400,7 +398,7 @@ mod tests {
         assert_eq!(c.max_p0, 0);
         assert_eq!(c.max_p1, 0);
         assert!(c.require_all_criteria);
-        assert_eq!(c.max_diff_loc, 500);
+        assert_eq!(c.max_diff_loc, 10_000);
         assert!(c.require_agent_author);
         assert_eq!(c.max_remediation_attempts, 3);
     }

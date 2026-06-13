@@ -12,4 +12,5 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build --workspace
 cargo test --workspace --no-fail-fast
+cargo test -p terraphim_agent --features shared-learning --lib --no-fail-fast
 ```

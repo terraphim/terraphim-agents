@@ -19,6 +19,15 @@ pub const GATE_RESULT_SCHEMA_VERSION: u8 = 1;
 const GATE_RESULT_OPEN: &str = "<!-- adf:gate-result";
 const GATE_RESULT_CLOSE: &str = "-->";
 
+/// Prefix of orchestrator-owned failure envelopes posted when a PR gate agent
+/// produces missing or malformed output. These must not be treated as
+/// structural-pr-review verdicts by the auto-merge poller.
+pub const GATE_FAILURE_ENVELOPE_PREFIX: &str = "ADF PR gate failed closed";
+
+/// Return `true` when `body` is an orchestrator-owned PR gate failure envelope.
+pub fn is_gate_failure_envelope(body: &str) -> bool {
+    body.trim_start().starts_with(GATE_FAILURE_ENVELOPE_PREFIX)
+}
 /// Machine-readable gate result emitted by every PR gate agent.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct PrGateResult {
@@ -186,7 +195,6 @@ pub fn extract_assistant_text(lines: &[String], cli_tool: &str) -> String {
             return trimmed.to_string();
         }
     }
-
     let cli = cli_tool.rsplit('/').next().unwrap_or(cli_tool);
     let extracted = if cli.contains("claude") {
         collect_json_text(lines, |value| {
@@ -525,6 +533,16 @@ Trailing prose."#
         ];
         let text = extract_assistant_text(&lines, "/usr/local/bin/opencode");
         assert_eq!(text, "hello world");
+    }
+
+    #[test]
+    fn gate_failure_envelope_detected_by_prefix() {
+        assert!(is_gate_failure_envelope(
+            "ADF PR gate failed closed.\n\nReason: timeout"
+        ));
+        assert!(!is_gate_failure_envelope(
+            "Structural review\n\n<!-- adf:gate-result\n{}\n-->"
+        ));
     }
 
     #[test]

@@ -242,11 +242,34 @@ impl AutoMergeExecutor for GiteaPrTracker {
         body: &str,
         labels: &[&str],
     ) -> Result<u64, String> {
-        self.inner
-            .create_issue(title, body, labels)
-            .await
-            .map(|i| i.number)
-            .map_err(|e| e.to_string())
+        let dedup_key = crate::pr_gate::extract_adf_failure_key(body)
+            .map(str::to_string)
+            .or_else(|| {
+                // Legacy bodies without an explicit marker: fall back to title search
+                // for the PR number pattern `[ADF] Auto-merge failed for PR #N`.
+                title
+                    .split('#')
+                    .nth(1)
+                    .map(|n| format!("ADF-Failure-Key: auto-merge#{n}"))
+            });
+
+        match dedup_key {
+            Some(key) => self
+                .inner
+                .create_issue_or_comment(title, body, labels, &key)
+                .await
+                .map(|action| match action {
+                    terraphim_tracker::IssueDedupAction::Created(n)
+                    | terraphim_tracker::IssueDedupAction::Commented(n) => n,
+                })
+                .map_err(|e| e.to_string()),
+            None => self
+                .inner
+                .create_issue(title, body, labels)
+                .await
+                .map(|i| i.number)
+                .map_err(|e| e.to_string()),
+        }
     }
 }
 
@@ -351,11 +374,30 @@ pub enum EvaluationOutcome {
 /// structural-pr-review skill. The footer fallback lets the poller pick up
 /// comments posted by agents running under an alternative login during
 /// migration.
+///
+/// Orchestrator-owned gate failure envelopes (even when posted under the
+/// `pr-reviewer` login) are excluded — they carry an `adf:gate-result` block
+/// but are not structural review verdicts.
 pub fn is_pr_reviewer_comment(comment: &PrComment) -> bool {
+    if crate::pr_gate_result::is_gate_failure_envelope(&comment.body) {
+        return false;
+    }
     if comment.user_login == PR_REVIEWER_LOGIN {
         return true;
     }
+    if is_pr_reviewer_gate_result_comment(&comment.body) {
+        return true;
+    }
     comment.body.contains("Last reviewed commit:") && !is_non_reviewer_agent_comment(&comment.body)
+}
+
+/// Gate comments are posted under the orchestrator's `root` login when no
+/// per-agent token is configured (`own_token=false`). Recognise them by the
+/// canonical `adf:gate-result` block for `pr-reviewer`.
+fn is_pr_reviewer_gate_result_comment(body: &str) -> bool {
+    crate::pr_gate_result::extract_gate_result(body)
+        .ok()
+        .is_some_and(|gate| gate.agent == "pr-reviewer" || gate.context == "adf/pr-reviewer")
 }
 
 /// Known heading prefixes emitted by non-reviewer ADF agents (security,
@@ -384,14 +426,101 @@ fn is_non_reviewer_agent_comment(body: &str) -> bool {
 /// when there is no such comment. "Latest" is `updated_at` ordering with
 /// comment id as a tie-break.
 pub fn latest_reviewer_comment(comments: &[PrComment]) -> Option<&PrComment> {
-    comments
+    reviewer_comments_newest_first(comments).into_iter().next()
+}
+
+/// Reviewer comments sorted newest-first (`updated_at`, then id).
+fn reviewer_comments_newest_first(comments: &[PrComment]) -> Vec<&PrComment> {
+    let mut out: Vec<&PrComment> = comments
         .iter()
         .filter(|c| is_pr_reviewer_comment(c))
-        .max_by(|a, b| {
-            a.updated_at
-                .cmp(&b.updated_at)
-                .then_with(|| a.id.cmp(&b.id))
-        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    out
+}
+
+/// Resolve a [`ReviewVerdict`] from the newest pr-reviewer comment that
+/// parses as either a structural review or a canonical `adf:gate-result`
+/// block for `adf/pr-reviewer`.
+fn resolve_reviewer_verdict(
+    comments: &[PrComment],
+    pr_number: u64,
+    head_sha: &str,
+) -> Result<(ReviewVerdict, u64), VerdictResolveError> {
+    let candidates = reviewer_comments_newest_first(comments);
+    if candidates.is_empty() {
+        return Err(VerdictResolveError::NoReviewerComment);
+    }
+
+    let mut last_parse_reason = "no parseable reviewer verdict".to_string();
+    for comment in candidates {
+        match pr_review::parse_verdict(&comment.body, comment.id) {
+            Ok(verdict) => return Ok((verdict, comment.id)),
+            Err(parse_err) => match crate::pr_gate_result::extract_gate_result(&comment.body) {
+                Ok(gate) if gate.agent == "pr-reviewer" || gate.context == "adf/pr-reviewer" => {
+                    if gate.pr_number != pr_number {
+                        last_parse_reason = format!(
+                            "gate result PR #{} does not match PR #{}",
+                            gate.pr_number, pr_number
+                        );
+                        continue;
+                    }
+                    if !head_matches_footer(head_sha, &gate.head_sha) {
+                        last_parse_reason = format!(
+                            "gate result head {} does not match PR head {}",
+                            gate.head_sha, head_sha
+                        );
+                        continue;
+                    }
+                    return Ok((verdict_from_gate_result(&gate, comment.id), comment.id));
+                }
+                Ok(_) => {
+                    last_parse_reason = "gate result is not from pr-reviewer".to_string();
+                }
+                Err(gate_err) => {
+                    last_parse_reason = format!("{gate_err}; {}", describe_parse_error(parse_err));
+                }
+            },
+        }
+    }
+    Err(VerdictResolveError::ParseError {
+        reason: last_parse_reason,
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum VerdictResolveError {
+    NoReviewerComment,
+    ParseError { reason: String },
+}
+
+fn verdict_from_gate_result(
+    gate: &crate::pr_gate_result::PrGateResult,
+    comment_id: u64,
+) -> ReviewVerdict {
+    use crate::pr_gate_result::GateStatus;
+
+    let p0_count = match gate.status {
+        GateStatus::Fail => gate.blocking_findings.max(1),
+        _ => gate.blocking_findings,
+    };
+    let all_criteria_met = matches!(gate.status, GateStatus::Pass | GateStatus::Concerns)
+        && gate.blocking_findings == 0;
+    let commit_short_hash = gate.head_sha.chars().take(7).collect::<String>();
+
+    ReviewVerdict {
+        confidence: gate.confidence,
+        p0_count,
+        p1_count: 0,
+        p2_count: 0,
+        all_criteria_met,
+        comment_id,
+        commit_short_hash,
+    }
 }
 
 /// Pure evaluator: given a PR + its comments + the merge policy, decide
@@ -460,19 +589,22 @@ pub fn evaluate_pr_verdict(
         }
     }
 
-    // 2. Structural layer (existing).
-    let Some(latest) = latest_reviewer_comment(comments) else {
-        return EvaluationOutcome::NoReviewerComment;
-    };
-
-    let verdict: ReviewVerdict = match pr_review::parse_verdict(&latest.body, latest.id) {
-        Ok(v) => v,
-        Err(e) => {
-            return EvaluationOutcome::ParseError {
-                reason: describe_parse_error(e),
-            };
-        }
-    };
+    // 2. Structural layer: accept either a structural-pr-review comment or a
+    //    canonical `adf:gate-result` block posted by the pr-reviewer gate.
+    let (verdict, verdict_comment_id) =
+        match resolve_reviewer_verdict(comments, pr.number, &pr.head_sha) {
+            Ok(v) => v,
+            Err(VerdictResolveError::NoReviewerComment) => {
+                return EvaluationOutcome::NoReviewerComment;
+            }
+            Err(VerdictResolveError::ParseError { reason }) => {
+                return EvaluationOutcome::ParseError { reason };
+            }
+        };
+    let latest = comments
+        .iter()
+        .find(|c| c.id == verdict_comment_id)
+        .expect("verdict comment id must exist in input slice");
 
     // 2b. Structural SHA-bind (Gitea terraphim-ai#2275): the verdict footer's
     //     `commit_short_hash` must be a prefix of the current head, else the
@@ -1103,6 +1235,31 @@ mod tests {
     }
 
     #[test]
+    fn is_pr_reviewer_comment_rejects_gate_failure_envelope() {
+        let c = comment(
+            1,
+            PR_REVIEWER_LOGIN,
+            "ADF PR gate failed closed.\n\nReason: timeout\n\n<!-- adf:gate-result\n{}\n-->",
+            "2026-01-01T00:00:00Z",
+        );
+        assert!(!is_pr_reviewer_comment(&c));
+    }
+
+    #[test]
+    fn evaluate_verdict_accepts_canonical_gate_result_comment() {
+        let head = "476188e8dcccc958176dfc31cbd6ad12d3cf07c5";
+        let p = pr(2376, "root", head, 100);
+        let body = "Structural review summary.\n\n<!-- adf:gate-result\n{\n  \"schema_version\": 1,\n  \"agent\": \"pr-reviewer\",\n  \"context\": \"adf/pr-reviewer\",\n  \"pr_number\": 2376,\n  \"head_sha\": \"476188e\",\n  \"status\": \"concerns\",\n  \"confidence\": 4,\n  \"blocking_findings\": 0,\n  \"summary\": \"pass with concerns\"\n}\n-->"
+            .to_string();
+        let c = comment(9, PR_REVIEWER_LOGIN, &body, "2026-01-02T00:00:00Z");
+        let out = evaluate_pr_verdict(&p, &[c], &[], &AutoMergeCriteria::default(), &[]);
+        assert!(
+            matches!(out, EvaluationOutcome::Remediate { .. }),
+            "confidence 4/5 below default threshold 5 should remediate, got {out:?}"
+        );
+    }
+
+    #[test]
     fn latest_reviewer_comment_picks_max_updated_at() {
         let comments = vec![
             comment(1, PR_REVIEWER_LOGIN, "first", "2026-01-01T00:00:00Z"),
@@ -1373,10 +1530,14 @@ mod tests {
         // diff-cap regression we use a 5/5 verdict with an over-cap diff: the
         // confidence gate passes, the diff gate fails -> HumanReviewNeeded
         // (never Remediate, because confidence is not below threshold).
-        let p = pr(4, "claude-code", "2ef451d8aabbcc", 999);
+        let p = pr(4, "claude-code", "2ef451d8aabbcc", 15_000);
         let body = verdict_body(5, 0, 0);
         let c = comment(4, PR_REVIEWER_LOGIN, &body, "2026-01-02T00:00:00Z");
-        let out = evaluate_pr_verdict(&p, &[c], &[], &AutoMergeCriteria::default(), &[]);
+        let criteria = AutoMergeCriteria {
+            max_diff_loc: 10_000,
+            ..AutoMergeCriteria::default()
+        };
+        let out = evaluate_pr_verdict(&p, &[c], &[], &criteria, &[]);
         match out {
             EvaluationOutcome::HumanReviewNeeded {
                 reason,

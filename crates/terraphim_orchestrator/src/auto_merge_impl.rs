@@ -815,9 +815,12 @@ impl AgentOrchestrator {
                     "pr_auto_merge_failed"
                 );
 
-                // 4. Open an [ADF] tracking issue with the failure reason,
-                //    unless we already created one for this (project, pr, sha)
-                //    within the TTL window.
+                // 4. Open a deduplicated [ADF] tracking issue. Gitea search is
+                //    the durable dedup source; the in-memory TTL cache is a
+                //    fast-path to skip redundant API calls within a tick window.
+                let scope = project.to_string();
+                let failure_key =
+                    pr_gate::adf_failure_key(&scope, pr_number, &head_sha, "auto-merge-failed");
                 if self
                     .auto_merge_failure_dedupe
                     .is_recent(&project, pr_number, &head_sha)
@@ -826,7 +829,7 @@ impl AgentOrchestrator {
                         pr_number,
                         project = %project,
                         head = %head_sha,
-                        "AutoMerge failure issue already exists for this PR/SHA; skipping duplicate"
+                        "AutoMerge failure issue recently recorded in-process; skipping duplicate API call"
                     );
                 } else {
                     let title = format!("[ADF] Auto-merge failed for PR #{pr_number}");
@@ -836,13 +839,15 @@ impl AgentOrchestrator {
                          Error: {e}\n\n\
                          The PR was left open; a human needs to investigate (merge conflict, \
                          protected branch, permissions, transient API failure).\n\n\
+                         {failure_key}\n\n\
                          Refs: ROC v1 Step G handler, adf-fleet#35."
                     );
                     let labels = ["adf", "auto-merge-failed", "status/needs-triage"];
-                    self.auto_merge_failure_dedupe
-                        .record(&project, pr_number, &head_sha);
                     match tracker.open_failure_issue(&title, &body, &labels).await {
-                        Ok(_issue_number) => {}
+                        Ok(_issue_number) => {
+                            self.auto_merge_failure_dedupe
+                                .record(&project, pr_number, &head_sha);
+                        }
                         Err(issue_err) => {
                             warn!(
                                 pr_number,
@@ -1059,6 +1064,9 @@ impl AgentOrchestrator {
                     .collect::<Vec<_>>()
                     .join("\n")
             };
+            let scope = format!("{}/{}", gitea.owner, gitea.repo);
+            let failure_key =
+                pr_gate::adf_failure_key(&scope, pr_number, &merge_sha, "post-merge-gate-reverted");
             let body = format!(
                 "Auto-merged PR #{pr_number} on project `{project}` failed the post-merge test gate.\n\n\
                  Merge SHA: `{merge_sha}`\n\
@@ -1068,6 +1076,7 @@ impl AgentOrchestrator {
                  Wall time: {:.1}s\n\n\
                  Failing tests:\n\n{failing_list}\n\n\
                  stderr tail (truncated):\n\n```\n{stderr_excerpt}\n```\n\n\
+                 {failure_key}\n\n\
                  Refs: ROC v1 Step H, adf-fleet#36.",
                 revert.revert_sha,
                 revert.pushed,
@@ -1088,7 +1097,10 @@ impl AgentOrchestrator {
             };
             match terraphim_tracker::GiteaTracker::new(tracker_cfg) {
                 Ok(tracker) => {
-                    if let Err(e) = tracker.create_issue(&issue_title, &body, &labels).await {
+                    if let Err(e) = tracker
+                        .create_issue_or_comment(&issue_title, &body, &labels, &failure_key)
+                        .await
+                    {
                         warn!(
                             pr_number,
                             project = %project,
@@ -1361,27 +1373,6 @@ impl AgentOrchestrator {
         dedup_key: &str,
         body: &str,
     ) -> Result<(), OrchestratorError> {
-        let existing = tracker.search_issues_by_title(dedup_key).await;
-        match existing {
-            Ok(ids) if !ids.is_empty() => {
-                tracing::debug!(
-                    project = %project_id,
-                    key = %dedup_key,
-                    existing_count = ids.len(),
-                    "remediation issue already exists; skipping"
-                );
-                return Ok(());
-            }
-            Err(e) => {
-                tracing::warn!(
-                    project = %project_id,
-                    error = %e,
-                    "failed to search for existing remediation issues; creating anyway"
-                );
-            }
-            Ok(_) => {}
-        }
-
         let title = format!("[ADF] PR gate remediation: {dedup_key}");
         let full_body = format!(
             "{body}\n\n\
@@ -1394,19 +1385,34 @@ impl AgentOrchestrator {
         );
         let labels = ["adf", "pr-gate", "status/needs-triage"];
 
-        tracker
-            .create_issue(&title, &full_body, &labels)
+        match tracker
+            .create_issue_or_comment(&title, &full_body, &labels, dedup_key)
             .await
-            .map_err(|e| {
-                OrchestratorError::Config(format!("failed to create remediation issue: {e}"))
-            })?;
-
-        tracing::info!(
-            project = %project_id,
-            pr = pr_number,
-            key = %dedup_key,
-            "opened PR gate remediation issue"
-        );
+        {
+            Ok(terraphim_tracker::IssueDedupAction::Created(issue_number)) => {
+                tracing::info!(
+                    project = %project_id,
+                    pr = pr_number,
+                    key = %dedup_key,
+                    issue = issue_number,
+                    "opened PR gate remediation issue"
+                );
+            }
+            Ok(terraphim_tracker::IssueDedupAction::Commented(issue_number)) => {
+                tracing::debug!(
+                    project = %project_id,
+                    pr = pr_number,
+                    key = %dedup_key,
+                    issue = issue_number,
+                    "updated existing PR gate remediation issue"
+                );
+            }
+            Err(e) => {
+                return Err(OrchestratorError::Config(format!(
+                    "failed to create remediation issue: {e}"
+                )));
+            }
+        }
 
         Ok(())
     }
