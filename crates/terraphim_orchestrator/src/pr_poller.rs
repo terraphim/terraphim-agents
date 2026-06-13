@@ -1535,10 +1535,14 @@ mod tests {
         // diff-cap regression we use a 5/5 verdict with an over-cap diff: the
         // confidence gate passes, the diff gate fails -> HumanReviewNeeded
         // (never Remediate, because confidence is not below threshold).
-        let p = pr(4, "claude-code", "2ef451d8aabbcc", 999);
+        let p = pr(4, "claude-code", "2ef451d8aabbcc", 15_000);
         let body = verdict_body(5, 0, 0);
         let c = comment(4, PR_REVIEWER_LOGIN, &body, "2026-01-02T00:00:00Z");
-        let out = evaluate_pr_verdict(&p, &[c], &[], &AutoMergeCriteria::default(), &[]);
+        let criteria = AutoMergeCriteria {
+            max_diff_loc: 10_000,
+            ..AutoMergeCriteria::default()
+        };
+        let out = evaluate_pr_verdict(&p, &[c], &[], &criteria, &[]);
         match out {
             EvaluationOutcome::HumanReviewNeeded {
                 reason,
