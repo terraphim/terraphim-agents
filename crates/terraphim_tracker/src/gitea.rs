@@ -244,6 +244,21 @@ pub struct CommentUser {
 
 /// Backward-compatible alias.
 pub type GiteaComment = IssueComment;
+/// Normalise a dedup key to the canonical body marker line.
+fn dedup_marker_line(dedup_key: &str) -> String {
+    if dedup_key.starts_with("ADF-Failure-Key: ") {
+        dedup_key.to_string()
+    } else {
+        format!("ADF-Failure-Key: {dedup_key}")
+    }
+}
+
+fn issue_body_has_dedup_marker(body: &Option<String>, marker: &str) -> bool {
+    body.as_deref().is_some_and(|text| {
+        text.lines().any(|line| line.trim() == marker.trim())
+    })
+}
+
 impl GiteaTracker {
     /// Create a new Gitea tracker from configuration.
     pub fn new(config: GiteaConfig) -> Result<Self> {
@@ -578,7 +593,7 @@ impl GiteaTracker {
     }
 
     /// Create an issue or post a comment on an existing open issue matching
-    /// `dedup_key` (searched via Gitea's issue `q` parameter).
+    /// `dedup_key` (confirmed via body marker, not title substring alone).
     ///
     /// When a match exists, posts an update comment instead of opening a
     /// duplicate. The dedup key is appended to the body on create when absent.
@@ -589,7 +604,8 @@ impl GiteaTracker {
         labels: &[&str],
         dedup_key: &str,
     ) -> Result<IssueDedupAction> {
-        match self.search_issues_by_title(dedup_key).await {
+        let marker = dedup_marker_line(dedup_key);
+        match self.search_open_issues_by_dedup_key(dedup_key, title).await {
             Ok(ids) if !ids.is_empty() => {
                 let issue_number = ids[0];
                 let update = format!("**Recurring ADF failure** (same dedup key)\n\n{body}");
@@ -602,10 +618,10 @@ impl GiteaTracker {
                 Ok(IssueDedupAction::Commented(issue_number))
             }
             Ok(_) => {
-                let full_body = if body.contains(dedup_key) {
+                let full_body = if body.contains(&marker) || body.contains(dedup_key) {
                     body.to_string()
                 } else {
-                    format!("{body}\n\n{dedup_key}")
+                    format!("{body}\n\n{marker}")
                 };
                 let issue = self.create_issue(title, &full_body, labels).await?;
                 Ok(IssueDedupAction::Created(issue.number))
@@ -614,24 +630,68 @@ impl GiteaTracker {
                 tracing::warn!(
                     dedup_key = %dedup_key,
                     error = %e,
-                    "dedup search failed; creating issue anyway"
+                    "dedup search failed; refusing to create duplicate ADF failure issue"
                 );
-                let full_body = if body.contains(dedup_key) {
-                    body.to_string()
-                } else {
-                    format!("{body}\n\n{dedup_key}")
-                };
-                let issue = self.create_issue(title, &full_body, labels).await?;
-                Ok(IssueDedupAction::Created(issue.number))
+                Err(e)
             }
         }
     }
 
-    /// Search open issues by keyword in title.
-    /// Returns issue numbers whose titles contain the given keyword.
+    /// Search open issues whose body contains the canonical `ADF-Failure-Key:` marker.
+    pub async fn search_open_issues_by_dedup_key(
+        &self,
+        dedup_key: &str,
+        title: &str,
+    ) -> Result<Vec<u64>> {
+        let marker = dedup_marker_line(dedup_key);
+        let mut matches = self
+            .search_open_issues_with_marker(&marker, Some(dedup_key))
+            .await?;
+
+        // Legacy auto-merge issues may lack a body marker; fall back to title.
+        if matches.is_empty() && title.contains("[ADF] Auto-merge failed for PR #") {
+            matches = self.search_issues_by_exact_title(title).await?;
+        }
+
+        Ok(matches)
+    }
+
+    async fn search_open_issues_with_marker(
+        &self,
+        marker: &str,
+        query: Option<&str>,
+    ) -> Result<Vec<u64>> {
+        let q = query.unwrap_or(marker);
+        let url = format!(
+            "{}/api/v1/repos/{}/{}/issues?state=open&q={}&type=issues&limit=50",
+            self.config.base_url,
+            self.config.owner,
+            self.config.repo,
+            urlencoding::encode(q)
+        );
+        let response = self
+            .build_request(reqwest::Method::GET, &url)
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let text = response.text().await.unwrap_or_default();
+            return Err(TrackerError::Api {
+                message: format!("Gitea search issues error {}: {}", status, text),
+            });
+        }
+        let issues: Vec<GiteaIssue> = response.json().await.map_err(TrackerError::Http)?;
+        Ok(issues
+            .into_iter()
+            .filter(|issue| issue_body_has_dedup_marker(&issue.body, marker))
+            .map(|issue| issue.number)
+            .collect())
+    }
+
+    /// Search open issues whose titles contain `keyword` (compound-review dedup).
     pub async fn search_issues_by_title(&self, keyword: &str) -> Result<Vec<u64>> {
         let url = format!(
-            "{}/api/v1/repos/{}/{}/issues?state=open&q={}&type=issues",
+            "{}/api/v1/repos/{}/{}/issues?state=open&q={}&type=issues&limit=50",
             self.config.base_url,
             self.config.owner,
             self.config.repo,
@@ -650,6 +710,34 @@ impl GiteaTracker {
         }
         let issues: Vec<GiteaIssue> = response.json().await.map_err(TrackerError::Http)?;
         Ok(issues.into_iter().map(|i| i.number).collect())
+    }
+
+    /// Search open issues by exact title match (legacy auto-merge dedup fallback).
+    async fn search_issues_by_exact_title(&self, title: &str) -> Result<Vec<u64>> {
+        let url = format!(
+            "{}/api/v1/repos/{}/{}/issues?state=open&q={}&type=issues&limit=50",
+            self.config.base_url,
+            self.config.owner,
+            self.config.repo,
+            urlencoding::encode(title)
+        );
+        let response = self
+            .build_request(reqwest::Method::GET, &url)
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let text = response.text().await.unwrap_or_default();
+            return Err(TrackerError::Api {
+                message: format!("Gitea search issues error {}: {}", status, text),
+            });
+        }
+        let issues: Vec<GiteaIssue> = response.json().await.map_err(TrackerError::Http)?;
+        Ok(issues
+            .into_iter()
+            .filter(|issue| issue.title == title)
+            .map(|issue| issue.number)
+            .collect())
     }
 
     /// Fetch comments on a Gitea issue, optionally filtering by `since` timestamp.
@@ -1880,6 +1968,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_create_issue_or_comment_ignores_title_only_false_positive() {
+        let mock_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/testowner/testrepo/issues"))
+            .and(query_param("state", "open"))
+            .and(query_param("type", "issues"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {
+                    "id": 10,
+                    "number": 55,
+                    "title": "unrelated",
+                    "body": "no marker here",
+                    "state": "open"
+                }
+            ])))
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/repos/testowner/testrepo/issues"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "id": 1,
+                "number": 99,
+                "title": "[ADF] test",
+                "state": "open"
+            })))
+            .mount(&mock_server)
+            .await;
+
+        let tracker = make_tracker(&mock_server.uri());
+        let key = "terraphim-ai#9:abc123:auto-merge-failed";
+        let action = tracker
+            .create_issue_or_comment("[ADF] test", "body", &["adf"], key)
+            .await
+            .unwrap();
+        assert_eq!(action, IssueDedupAction::Created(99));
+    }
+
+    #[tokio::test]
     async fn test_create_issue_or_comment_comments_when_match_exists() {
         let mock_server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -1891,6 +2017,7 @@ mod tests {
                     "id": 10,
                     "number": 55,
                     "title": "[ADF] PR gate remediation: pr-gate:p:1:abc:adf/build",
+                    "body": "ADF-Failure-Key: pr-gate:p:1:abc:adf/build",
                     "state": "open"
                 }
             ])))
