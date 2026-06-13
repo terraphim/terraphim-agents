@@ -114,7 +114,7 @@ impl AgentOrchestrator {
         project_id: &str,
         tracker: &T,
         criteria: &pr_review::AutoMergeCriteria,
-        required_contexts: &[String],
+        _required_contexts: &[String],
     ) {
         let prs = match tracker.list_open_prs().await {
             Ok(prs) => prs,
@@ -173,12 +173,12 @@ impl AgentOrchestrator {
                 }
             };
 
-            let outcome = pr_poller::evaluate_pr_verdict(
+            let outcome = pr_poller::evaluate_pr_gates(
                 &pr,
                 &comments,
                 &head_statuses,
+                project_id,
                 criteria,
-                required_contexts,
             );
 
             // Emit PrReviewed for any outcome that resolved a parsed verdict.
@@ -267,6 +267,30 @@ impl AgentOrchestrator {
                         criteria,
                     )
                     .await;
+                }
+                pr_poller::EvaluationOutcome::AwaitingGates { reason } => {
+                    tracing::debug!(
+                        project = %project_id,
+                        pr = pr.number,
+                        reason = %reason,
+                        "PR gates not ready for auto-merge yet"
+                    );
+                }
+                pr_poller::EvaluationOutcome::StaleGates { reason } => {
+                    tracing::debug!(
+                        project = %project_id,
+                        pr = pr.number,
+                        reason = %reason,
+                        "stale gate results; waiting for re-review"
+                    );
+                }
+                pr_poller::EvaluationOutcome::GateParseError { reason } => {
+                    tracing::warn!(
+                        project = %project_id,
+                        pr = pr.number,
+                        reason = %reason,
+                        "gate-result comment failed to parse; skipping"
+                    );
                 }
                 pr_poller::EvaluationOutcome::NoReviewerComment => {
                     tracing::debug!(

@@ -46,6 +46,29 @@ pub const PR_REVIEWER_LOGIN: &str = "pr-reviewer";
 /// loop from re-hitting Gitea for the same PR every tick when the tick
 /// cadence is short (<60s).
 pub const PR_POLL_MIN_INTERVAL: Duration = Duration::from_secs(60);
+/// Native CI context emitted by `terraphim-gitea-runner`.
+pub const NATIVE_CI_CONTEXT: &str = "native-ci / build (push)";
+
+/// ADF PR gate commit-status contexts required before auto-merge.
+pub const ADF_REVIEWER_CONTEXT: &str = "adf/pr-reviewer";
+pub const ADF_VALIDATION_CONTEXT: &str = "adf/validation";
+pub const ADF_VERIFICATION_CONTEXT: &str = "adf/verification";
+
+/// All contexts that must be terminal `success` on the current head SHA.
+pub const MERGE_REQUIRED_CONTEXTS: &[&str] = &[
+    NATIVE_CI_CONTEXT,
+    ADF_REVIEWER_CONTEXT,
+    ADF_VALIDATION_CONTEXT,
+    ADF_VERIFICATION_CONTEXT,
+];
+
+/// ADF contexts whose PR comments carry an `adf:gate-result` block.
+pub const ADF_GATE_CONTEXTS: &[&str] = &[
+    ADF_REVIEWER_CONTEXT,
+    ADF_VALIDATION_CONTEXT,
+    ADF_VERIFICATION_CONTEXT,
+];
+
 
 /// Summary of an open pull request, decoupled from [`terraphim_tracker`] so
 /// that tests can construct it without a live Gitea server.
@@ -356,6 +379,12 @@ pub enum EvaluationOutcome {
         verdict_excerpt: String,
         confidence: u8,
     },
+    /// Required commit statuses or gate-result comments are not yet present.
+    AwaitingGates { reason: String },
+    /// Gate results exist but target an older head SHA — wait for re-review.
+    StaleGates { reason: String },
+    /// A gate-result comment exists but did not parse as canonical JSON.
+    GateParseError { reason: String },
     /// No pr-reviewer comment found yet — nothing to evaluate this tick.
     NoReviewerComment,
     /// A reviewer comment exists but did not parse as a structural verdict.
@@ -521,6 +550,159 @@ fn verdict_from_gate_result(
         comment_id,
         commit_short_hash,
     }
+}
+
+
+/// Return `true` when `concerns` gate results should block auto-merge for this
+/// project. `terraphim-ai` holds for human review; sub-repos may merge.
+pub fn hold_concerns_for_project(project_id: &str) -> bool {
+    project_id == "terraphim-ai"
+}
+
+/// Pure evaluator: given a PR, its comments, head commit statuses, and merge
+/// policy, decide whether to enqueue auto-merge using canonical gate results.
+pub fn evaluate_pr_gates(
+    pr: &PrSummary,
+    comments: &[PrComment],
+    head_statuses: &[crate::pr_gate::CommitStatusSummary],
+    project_id: &str,
+    criteria: &AutoMergeCriteria,
+) -> EvaluationOutcome {
+    use crate::pr_gate_result::GateStatus;
+
+    if criteria.require_agent_author && !crate::pr_review::author_is_agent(&pr.author_login) {
+        return EvaluationOutcome::HumanReviewNeeded {
+            reason: format!(
+                "author `{}` is not a recognised agent; human-authored PRs require manual merge",
+                pr.author_login
+            ),
+            blocker_kind: classify_blocker("author"),
+        };
+    }
+    if pr.diff_loc > criteria.max_diff_loc {
+        return EvaluationOutcome::HumanReviewNeeded {
+            reason: format!(
+                "diff size {} LoC exceeds cap {} LoC",
+                pr.diff_loc, criteria.max_diff_loc
+            ),
+            blocker_kind: AutoMergeBlockerKind::PolicyDiffCap,
+        };
+    }
+
+    let status_map = status_by_context(head_statuses);
+    for context in MERGE_REQUIRED_CONTEXTS {
+        match status_map.get(*context) {
+            None => {
+                return EvaluationOutcome::AwaitingGates {
+                    reason: format!("missing commit status for `{context}`"),
+                };
+            }
+            Some(state) if !matches!(state, crate::pr_gate::CommitStatusState::Success) => {
+                return EvaluationOutcome::AwaitingGates {
+                    reason: format!("commit status `{context}` is not success"),
+                };
+            }
+            Some(_) => {}
+        }
+    }
+
+    let hold_concerns = hold_concerns_for_project(project_id);
+    for context in ADF_GATE_CONTEXTS {
+        let Some(comment) = latest_gate_result_comment(comments, context) else {
+            return EvaluationOutcome::AwaitingGates {
+                reason: format!("no `adf:gate-result` comment for `{context}` yet"),
+            };
+        };
+        let result = match crate::pr_gate_result::extract_gate_result(&comment.body) {
+            Ok(result) => result,
+            Err(err) => {
+                return EvaluationOutcome::GateParseError {
+                    reason: describe_gate_parse_error(context, err),
+                };
+            }
+        };
+        if result.head_sha != pr.head_sha {
+            return EvaluationOutcome::StaleGates {
+                reason: format!(
+                    "`{context}` gate result targets {} but PR head is {}",
+                    result.head_sha, pr.head_sha
+                ),
+            };
+        }
+        if result.pr_number != pr.number {
+            return EvaluationOutcome::StaleGates {
+                reason: format!(
+                    "`{context}` gate result targets PR #{} but evaluating #{}",
+                    result.pr_number, pr.number
+                ),
+            };
+        }
+        if result.blocking_findings > 0 {
+            return EvaluationOutcome::HumanReviewNeeded {
+                reason: format!(
+                    "`{context}` reported {} blocking finding(s)",
+                    result.blocking_findings
+                ),
+                blocker_kind: AutoMergeBlockerKind::PolicyP0,
+            };
+        }
+        match result.status {
+            GateStatus::Fail => {
+                return EvaluationOutcome::HumanReviewNeeded {
+                    reason: format!("`{context}` gate status is fail"),
+                    blocker_kind: AutoMergeBlockerKind::PolicyP0,
+                };
+            }
+            GateStatus::Concerns if hold_concerns => {
+                return EvaluationOutcome::HumanReviewNeeded {
+                    reason: format!(
+                        "`{context}` reported concerns; terraphim-ai requires human review"
+                    ),
+                    blocker_kind: AutoMergeBlockerKind::Other,
+                };
+            }
+            GateStatus::Pass | GateStatus::Concerns => {}
+        }
+    }
+
+    EvaluationOutcome::Merge {
+        head_sha: pr.head_sha.clone(),
+    }
+}
+
+fn status_by_context(
+    statuses: &[crate::pr_gate::CommitStatusSummary],
+) -> std::collections::HashMap<&str, crate::pr_gate::CommitStatusState> {
+    let mut map = std::collections::HashMap::new();
+    for status in statuses {
+        map.insert(status.context.as_str(), status.state);
+    }
+    map
+}
+
+/// Return the latest PR comment whose body contains a parseable
+/// `adf:gate-result` block for `context`.
+pub fn latest_gate_result_comment<'a>(
+    comments: &'a [PrComment],
+    context: &str,
+) -> Option<&'a PrComment> {
+    comments
+        .iter()
+        .filter(|comment| comment.body.contains("adf:gate-result"))
+        .filter(|comment| {
+            crate::pr_gate_result::extract_gate_result(&comment.body)
+                .map(|result| result.context == context)
+                .unwrap_or(false)
+        })
+        .max_by(|a, b| {
+            a.updated_at
+                .cmp(&b.updated_at)
+                .then_with(|| a.id.cmp(&b.id))
+        })
+}
+
+fn describe_gate_parse_error(context: &str, err: crate::pr_gate_result::PrGateResultError) -> String {
+    format!("`{context}` gate-result parse error: {err}")
 }
 
 /// Pure evaluator: given a PR + its comments + the merge policy, decide
