@@ -9,7 +9,8 @@ pub mod pagerank;
 
 pub use gitea::{
     BranchProtection, CommentUser, CommitStatusEntry, GiteaComment, GiteaConfig, GiteaMergeResult,
-    GiteaPrMergeState, GiteaPrSummary, GiteaTracker, IssueComment, MergeStyle, StatusState,
+    GiteaPrMergeState, GiteaPrSummary, GiteaTracker, IssueComment, IssueDedupAction, MergeStyle,
+    StatusState,
 };
 pub use linear::{LinearConfig, LinearTracker};
 pub use pagerank::{PagerankClient, PagerankScore};

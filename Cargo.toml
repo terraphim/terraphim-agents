@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/terraphim_agent",
     "crates/terraphim_multi_agent",
     "crates/terraphim_agent_registry",
     "crates/terraphim_agent_supervisor",

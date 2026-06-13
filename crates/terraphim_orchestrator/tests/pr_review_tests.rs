@@ -140,7 +140,11 @@ fn evaluate_rejects_human_author() {
 fn evaluate_rejects_large_diff() {
     let v = parse_verdict(&load("go_5_5_clean.md"), 101).unwrap();
     let pr = agent_pr(1_024);
-    match evaluate(&v, &pr, &AutoMergeCriteria::default()) {
+    let strict_cap = AutoMergeCriteria {
+        max_diff_loc: 500,
+        ..AutoMergeCriteria::default()
+    };
+    match evaluate(&v, &pr, &strict_cap) {
         AutoMergeDecision::HumanReviewNeeded(reason) => {
             assert!(reason.contains("1024"), "reason should cite diff size");
             assert!(reason.contains("500"), "reason should cite the cap");

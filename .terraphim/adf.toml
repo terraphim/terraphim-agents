@@ -35,10 +35,7 @@ skill_chain = [
     "rust-mastery",
     "testing",
 ]
-schedule = "30 * * * *"
-capabilities = ["implementation", "coding", "tdd"]
-max_cpu_seconds = 7200
-grace_period_secs = 30
+schedule = "10,30,50 * * * *"
 task = '''
 You are the autonomous implementer for the $GITEA_OWNER/$GITEA_REPO repository.
 Your working directory ($ADF_WORKING_DIR) is a checkout of that repo. Use your
@@ -89,6 +86,27 @@ Step 6 -- submit:
 Constraints: subscription models only; British English in any prose; no emoji;
 never use the `timeout` command; one PR per run.
 '''
+capabilities = ["implementation", "coding", "tdd"]
+max_cpu_seconds = 7200
+grace_period_secs = 30
+
+[agents.pre_check]
+kind = "shell"
+timeout_secs = 45
+script = """
+source ~/.profile 2>/dev/null || true
+export GITEA_URL=https://git.terraphim.cloud
+export PATH=$HOME/go/bin:$HOME/.cargo/bin:$HOME/.local/bin:$HOME/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin:$PATH
+READY=$(gtr ready --owner terraphim --repo terraphim-agents 2>/dev/null || true)
+export READY
+python3 -c "import json,os,sys; raw=os.environ.get('READY','').strip();
+if not raw: sys.exit(0)
+try: data=json.loads(raw)
+except json.JSONDecodeError: print(raw[:2000]); sys.exit(0)
+issues=data.get('ready_issues', data if isinstance(data,list) else [])
+unblocked=[i for i in issues if not i.get('is_blocked',True)]
+print(json.dumps(unblocked[:3]) if unblocked else '', end='')"
+"""
 
 # ---------------------------------------------------------------------------
 # pr-remediation -- consumes the structured pr-review verdict and fixes the PR
