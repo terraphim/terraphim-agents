@@ -821,41 +821,29 @@ impl AgentOrchestrator {
                 let scope = project.to_string();
                 let failure_key =
                     pr_gate::adf_failure_key(&scope, pr_number, &head_sha, "auto-merge-failed");
-                if self
-                    .auto_merge_failure_dedupe
-                    .is_recent(&project, pr_number, &head_sha)
-                {
-                    info!(
-                        pr_number,
-                        project = %project,
-                        head = %head_sha,
-                        "AutoMerge failure issue recently recorded in-process; skipping duplicate API call"
-                    );
-                } else {
-                    let title = format!("[ADF] Auto-merge failed for PR #{pr_number}");
-                    let body = format!(
-                        "AutoMerge handler failed to merge PR #{pr_number} on project `{project}`.\n\n\
-                         Head SHA: `{head_sha}`\n\n\
-                         Error: {e}\n\n\
-                         The PR was left open; a human needs to investigate (merge conflict, \
-                         protected branch, permissions, transient API failure).\n\n\
-                         {failure_key}\n\n\
-                         Refs: ROC v1 Step G handler, adf-fleet#35."
-                    );
-                    let labels = ["adf", "auto-merge-failed", "status/needs-triage"];
-                    match tracker.open_failure_issue(&title, &body, &labels).await {
-                        Ok(_issue_number) => {
-                            self.auto_merge_failure_dedupe
-                                .record(&project, pr_number, &head_sha);
-                        }
-                        Err(issue_err) => {
-                            warn!(
-                                pr_number,
-                                project = %project,
-                                error = %issue_err,
-                                "AutoMerge failure issue creation also failed; nothing to retry automatically"
-                            );
-                        }
+                let title = format!("[ADF] Auto-merge failed for PR #{pr_number}");
+                let body = format!(
+                    "AutoMerge handler failed to merge PR #{pr_number} on project `{project}`.\n\n\
+                     Head SHA: `{head_sha}`\n\n\
+                     Error: {e}\n\n\
+                     The PR was left open; a human needs to investigate (merge conflict, \
+                     protected branch, permissions, transient API failure).\n\n\
+                     {failure_key}\n\n\
+                     Refs: ROC v1 Step G handler, adf-fleet#35."
+                );
+                let labels = ["adf", "auto-merge-failed", "status/needs-triage"];
+                match tracker.open_failure_issue(&title, &body, &labels).await {
+                    Ok(_issue_number) => {
+                        self.auto_merge_failure_dedupe
+                            .record(&project, pr_number, &head_sha);
+                    }
+                    Err(issue_err) => {
+                        warn!(
+                            pr_number,
+                            project = %project,
+                            error = %issue_err,
+                            "AutoMerge failure issue creation also failed; nothing to retry automatically"
+                        );
                     }
                 }
 
