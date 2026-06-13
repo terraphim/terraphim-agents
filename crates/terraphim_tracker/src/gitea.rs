@@ -185,6 +185,14 @@ fn truncate_description(description: &str) -> String {
 }
 
 /// Gitea REST API client.
+/// Outcome of a deduplicated issue create: either a new issue or a comment
+/// on an existing open issue that already matches the dedup key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueDedupAction {
+    Created(u64),
+    Commented(u64),
+}
+
 pub struct GiteaTracker {
     client: Client,
     pub(crate) config: GiteaConfig,
@@ -567,6 +575,58 @@ impl GiteaTracker {
             })
             .unwrap_or_default();
         Ok(assignees)
+    }
+
+    /// Create an issue or post a comment on an existing open issue matching
+    /// `dedup_key` (searched via Gitea's issue `q` parameter).
+    ///
+    /// When a match exists, posts an update comment instead of opening a
+    /// duplicate. The dedup key is appended to the body on create when absent.
+    pub async fn create_issue_or_comment(
+        &self,
+        title: &str,
+        body: &str,
+        labels: &[&str],
+        dedup_key: &str,
+    ) -> Result<IssueDedupAction> {
+        match self.search_issues_by_title(dedup_key).await {
+            Ok(ids) if !ids.is_empty() => {
+                let issue_number = ids[0];
+                let update = format!(
+                    "**Recurring ADF failure** (same dedup key)\n\n{body}"
+                );
+                self.post_comment(issue_number, &update).await?;
+                tracing::debug!(
+                    issue_number,
+                    dedup_key = %dedup_key,
+                    "commented on existing ADF failure issue instead of creating duplicate"
+                );
+                Ok(IssueDedupAction::Commented(issue_number))
+            }
+            Ok(_) => {
+                let full_body = if body.contains(dedup_key) {
+                    body.to_string()
+                } else {
+                    format!("{body}\n\n{dedup_key}")
+                };
+                let issue = self.create_issue(title, &full_body, labels).await?;
+                Ok(IssueDedupAction::Created(issue.number))
+            }
+            Err(e) => {
+                tracing::warn!(
+                    dedup_key = %dedup_key,
+                    error = %e,
+                    "dedup search failed; creating issue anyway"
+                );
+                let full_body = if body.contains(dedup_key) {
+                    body.to_string()
+                } else {
+                    format!("{body}\n\n{dedup_key}")
+                };
+                let issue = self.create_issue(title, &full_body, labels).await?;
+                Ok(IssueDedupAction::Created(issue.number))
+            }
+        }
     }
 
     /// Search open issues by keyword in title.
@@ -1789,6 +1849,74 @@ mod tests {
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].state, "closed");
         assert_eq!(issues[0].identifier, "testowner/testrepo/12");
+    }
+
+    #[tokio::test]
+    async fn test_create_issue_or_comment_creates_when_no_match() {
+        let mock_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/testowner/testrepo/issues"))
+            .and(query_param("state", "open"))
+            .and(query_param("type", "issues"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/repos/testowner/testrepo/issues"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "id": 1,
+                "number": 99,
+                "title": "[ADF] test",
+                "state": "open"
+            })))
+            .mount(&mock_server)
+            .await;
+
+        let tracker = make_tracker(&mock_server.uri());
+        let key = "ADF-Failure-Key: test#1:abc:auto-merge-failed";
+        let action = tracker
+            .create_issue_or_comment("[ADF] test", "body", &["adf"], key)
+            .await
+            .unwrap();
+        assert_eq!(action, IssueDedupAction::Created(99));
+    }
+
+    #[tokio::test]
+    async fn test_create_issue_or_comment_comments_when_match_exists() {
+        let mock_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/testowner/testrepo/issues"))
+            .and(query_param("state", "open"))
+            .and(query_param("type", "issues"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {
+                    "id": 10,
+                    "number": 55,
+                    "title": "[ADF] PR gate remediation: pr-gate:p:1:abc:adf/build",
+                    "state": "open"
+                }
+            ])))
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/repos/testowner/testrepo/issues/55/comments"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "id": 77,
+                "body": "update",
+                "user": {"login": "bot"},
+                "created_at": "2026-06-13T10:00:00Z",
+                "updated_at": "2026-06-13T10:00:00Z"
+            })))
+            .mount(&mock_server)
+            .await;
+
+        let tracker = make_tracker(&mock_server.uri());
+        let key = "pr-gate:p:1:abc:adf/build";
+        let action = tracker
+            .create_issue_or_comment("[ADF] dup", "still failing", &["adf"], key)
+            .await
+            .unwrap();
+        assert_eq!(action, IssueDedupAction::Commented(55));
     }
 
     #[tokio::test]

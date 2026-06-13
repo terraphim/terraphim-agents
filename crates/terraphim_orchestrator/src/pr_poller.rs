@@ -242,11 +242,34 @@ impl AutoMergeExecutor for GiteaPrTracker {
         body: &str,
         labels: &[&str],
     ) -> Result<u64, String> {
-        self.inner
-            .create_issue(title, body, labels)
-            .await
-            .map(|i| i.number)
-            .map_err(|e| e.to_string())
+        let dedup_key = crate::pr_gate::extract_adf_failure_key(body)
+            .map(str::to_string)
+            .or_else(|| {
+                // Legacy bodies without an explicit marker: fall back to title search
+                // for the PR number pattern `[ADF] Auto-merge failed for PR #N`.
+                title
+                    .split('#')
+                    .nth(1)
+                    .map(|n| format!("ADF-Failure-Key: auto-merge#{n}"))
+            });
+
+        match dedup_key {
+            Some(key) => self
+                .inner
+                .create_issue_or_comment(title, body, labels, &key)
+                .await
+                .map(|action| match action {
+                    terraphim_tracker::IssueDedupAction::Created(n)
+                    | terraphim_tracker::IssueDedupAction::Commented(n) => n,
+                })
+                .map_err(|e| e.to_string()),
+            None => self
+                .inner
+                .create_issue(title, body, labels)
+                .await
+                .map(|i| i.number)
+                .map_err(|e| e.to_string()),
+        }
     }
 }
 
@@ -362,7 +385,19 @@ pub fn is_pr_reviewer_comment(comment: &PrComment) -> bool {
     if comment.user_login == PR_REVIEWER_LOGIN {
         return true;
     }
+    if is_pr_reviewer_gate_result_comment(&comment.body) {
+        return true;
+    }
     comment.body.contains("Last reviewed commit:") && !is_non_reviewer_agent_comment(&comment.body)
+}
+
+/// Gate comments are posted under the orchestrator's `root` login when no
+/// per-agent token is configured (`own_token=false`). Recognise them by the
+/// canonical `adf:gate-result` block for `pr-reviewer`.
+fn is_pr_reviewer_gate_result_comment(body: &str) -> bool {
+    crate::pr_gate_result::extract_gate_result(body)
+        .ok()
+        .is_some_and(|gate| gate.agent == "pr-reviewer" || gate.context == "adf/pr-reviewer")
 }
 
 /// Known heading prefixes emitted by non-reviewer ADF agents (security,

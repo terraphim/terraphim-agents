@@ -35,10 +35,26 @@ skill_chain = [
     "rust-mastery",
     "testing",
 ]
-schedule = "30 * * * *"
+schedule = "*/20 * * * *"
 capabilities = ["implementation", "coding", "tdd"]
 max_cpu_seconds = 7200
 grace_period_secs = 30
+
+# Skip LLM spawn when gtr ready returns no unblocked issues (Refs #2596).
+[agents.pre_check]
+kind = "shell"
+timeout_secs = 45
+script = '''
+source ~/.profile 2>/dev/null || true
+export GITEA_URL=https://git.terraphim.cloud
+export PATH=$HOME/go/bin:$HOME/.cargo/bin:$HOME/.local/bin:$HOME/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin:$PATH
+READY=$(gtr ready --owner "${GITEA_OWNER:-terraphim}" --repo "${GITEA_REPO:-terraphim-ai}" 2>/dev/null || true)
+# Exit 0 with non-empty stdout => spawn; empty stdout => skip (no ready work).
+if [ -n "$READY" ] && [ "$READY" != "[]" ] && ! echo "$READY" | grep -qE '^[[:space:]]*(\[\])?[[:space:]]*$'; then
+  echo "$READY" | head -c 2000
+fi
+'''
+
 task = '''
 You are the autonomous implementer for the $GITEA_OWNER/$GITEA_REPO repository.
 Your working directory ($ADF_WORKING_DIR) is a checkout of that repo. Use your

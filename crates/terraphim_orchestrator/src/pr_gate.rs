@@ -238,6 +238,26 @@ pub fn failed_required_contexts(
         .collect()
 }
 
+/// Stable dedup marker embedded in `[ADF]` failure issue bodies.
+///
+/// Format: `ADF-Failure-Key: {scope}#{pr}:{head_sha_prefix}:{failure_kind}`
+/// where `scope` is a project id or `owner/repo`.
+pub fn adf_failure_key(
+    scope: &str,
+    pr_number: u64,
+    head_sha: &str,
+    failure_kind: &str,
+) -> String {
+    let sha_prefix = &head_sha[..head_sha.len().min(12)];
+    format!("ADF-Failure-Key: {scope}#{pr_number}:{sha_prefix}:{failure_kind}")
+}
+
+/// Extract an [`adf_failure_key`] marker from an issue body, if present.
+pub fn extract_adf_failure_key(body: &str) -> Option<&str> {
+    body.lines()
+        .find_map(|line| line.strip_prefix("ADF-Failure-Key: "))
+}
+
 /// Deterministic dedup key for remediation issues.
 ///
 /// Format: `"pr-gate:{pr_number}:{head_sha}:{context}"` for failed checks,
@@ -523,6 +543,24 @@ mod tests {
         assert!(CommitStatusState::Success.is_terminal());
         assert!(CommitStatusState::Failure.is_terminal());
         assert!(CommitStatusState::Error.is_terminal());
+    }
+
+    #[test]
+    fn adf_failure_key_format() {
+        let key = adf_failure_key("terraphim/terraphim-ai", 42, "abc123def456789", "auto-merge-failed");
+        assert_eq!(
+            key,
+            "ADF-Failure-Key: terraphim/terraphim-ai#42:abc123def456:auto-merge-failed"
+        );
+    }
+
+    #[test]
+    fn extract_adf_failure_key_from_body() {
+        let body = "Some failure\n\nADF-Failure-Key: p#1:abc:auto-merge-failed\n\nMore text";
+        assert_eq!(
+            extract_adf_failure_key(body),
+            Some("p#1:abc:auto-merge-failed")
+        );
     }
 
     #[test]
