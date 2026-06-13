@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use async_trait::async_trait;
 use terraphim_orchestrator::pr_gate::{CommitStatusState, CommitStatusSummary};
 use terraphim_orchestrator::pr_poller::{
-    PrComment, PrSummary, PrTracker, ADF_REVIEWER_CONTEXT, ADF_VALIDATION_CONTEXT,
-    ADF_VERIFICATION_CONTEXT, NATIVE_CI_CONTEXT,
+    ADF_REVIEWER_CONTEXT, ADF_VALIDATION_CONTEXT, ADF_VERIFICATION_CONTEXT, NATIVE_CI_CONTEXT,
+    PrComment, PrSummary, PrTracker,
 };
 use terraphim_orchestrator::pr_review::AutoMergeCriteria;
 use terraphim_orchestrator::{
@@ -177,12 +177,7 @@ struct GateCommentSpec<'a> {
 fn gate_comment(spec: GateCommentSpec<'_>) -> PrComment {
     let body = format!(
         "Gate report\n<!-- adf:gate-result\n{{\n  \"schema_version\": 1,\n  \"agent\": \"{}\",\n  \"context\": \"{}\",\n  \"pr_number\": {},\n  \"head_sha\": \"{}\",\n  \"status\": \"{}\",\n  \"confidence\": 4,\n  \"blocking_findings\": {},\n  \"summary\": \"ok\"\n}}\n-->",
-        spec.agent,
-        spec.context,
-        spec.pr_number,
-        spec.head,
-        spec.status,
-        spec.blocking_findings
+        spec.agent, spec.context, spec.pr_number, spec.head, spec.status, spec.blocking_findings
     );
     PrComment {
         id: spec.id,
@@ -352,8 +347,13 @@ async fn auto_merge_idempotent_across_ticks() {
     assert_eq!(auto_merge_depth(&orch), 1);
 
     for _ in 0..5 {
-        orch.poll_pending_reviews_for_project(PROJECT, &tracker, &AutoMergeCriteria::default(), &[])
-            .await;
+        orch.poll_pending_reviews_for_project(
+            PROJECT,
+            &tracker,
+            &AutoMergeCriteria::default(),
+            &[],
+        )
+        .await;
     }
     assert_eq!(auto_merge_depth(&orch), 1);
 }
@@ -421,8 +421,13 @@ async fn terraphim_ai_holds_on_concerns() {
         .with_pr(pr_summary(808, "claude-code", head, 42), comments)
         .with_statuses_for_head(head, all_green_statuses());
 
-    orch.poll_pending_reviews_for_project("terraphim-ai", &tracker, &AutoMergeCriteria::default(), &[])
-        .await;
+    orch.poll_pending_reviews_for_project(
+        "terraphim-ai",
+        &tracker,
+        &AutoMergeCriteria::default(),
+        &[],
+    )
+    .await;
 
     assert_eq!(auto_merge_depth(&orch), 0);
 }

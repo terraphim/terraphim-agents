@@ -173,13 +173,8 @@ impl AgentOrchestrator {
                 }
             };
 
-            let outcome = pr_poller::evaluate_pr_gates(
-                &pr,
-                &comments,
-                &head_statuses,
-                project_id,
-                criteria,
-            );
+            let outcome =
+                pr_poller::evaluate_pr_gates(&pr, &comments, &head_statuses, project_id, criteria);
 
             // Emit PrReviewed for any outcome that resolved a parsed verdict.
             #[cfg(feature = "quickwit")]

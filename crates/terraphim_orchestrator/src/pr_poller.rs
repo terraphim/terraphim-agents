@@ -69,7 +69,6 @@ pub const ADF_GATE_CONTEXTS: &[&str] = &[
     ADF_VERIFICATION_CONTEXT,
 ];
 
-
 /// Summary of an open pull request, decoupled from [`terraphim_tracker`] so
 /// that tests can construct it without a live Gitea server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -552,7 +551,6 @@ fn verdict_from_gate_result(
     }
 }
 
-
 /// Return `true` when `concerns` gate results should block auto-merge for this
 /// project. `terraphim-ai` holds for human review; sub-repos may merge.
 pub fn hold_concerns_for_project(project_id: &str) -> bool {
@@ -701,7 +699,10 @@ pub fn latest_gate_result_comment<'a>(
         })
 }
 
-fn describe_gate_parse_error(context: &str, err: crate::pr_gate_result::PrGateResultError) -> String {
+fn describe_gate_parse_error(
+    context: &str,
+    err: crate::pr_gate_result::PrGateResultError,
+) -> String {
     format!("`{context}` gate-result parse error: {err}")
 }
 
