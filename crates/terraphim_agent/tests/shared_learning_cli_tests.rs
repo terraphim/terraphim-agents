@@ -44,7 +44,9 @@ async fn shared_list_with_trust_level_filter() {
         SharedLearningSource::Manual,
         "test-agent".to_string(),
     );
+    let l1_id = l1.id.clone();
     store.insert(l1).await.expect("insert l1");
+    store.promote_to_l1(&l1_id).await.expect("promote to l1");
 
     let mut l2 = SharedLearning::new(
         "L2 learning".to_string(),
@@ -52,6 +54,7 @@ async fn shared_list_with_trust_level_filter() {
         SharedLearningSource::Manual,
         "test-agent".to_string(),
     );
+    l2.promote_to_l1();
     l2.promote_to_l2();
     store.insert(l2).await.expect("insert l2");
 
@@ -130,7 +133,9 @@ async fn shared_stats_counts() {
             SharedLearningSource::Manual,
             "agent".to_string(),
         );
+        let id = l.id.clone();
         store.insert(l).await.expect("insert l1");
+        store.promote_to_l1(&id).await.expect("promote to l1");
     }
 
     let mut l2 = SharedLearning::new(
@@ -139,6 +144,7 @@ async fn shared_stats_counts() {
         SharedLearningSource::Manual,
         "agent".to_string(),
     );
+    l2.promote_to_l1();
     l2.promote_to_l2();
     store.insert(l2).await.expect("insert l2");
 
@@ -183,10 +189,15 @@ async fn shared_import_creates_l1_entries() {
     .with_error_context(error)
     .with_keywords(tags);
 
+    let id = shared.id.clone();
     store
         .insert(shared)
         .await
         .expect("insert imported learning");
+    store
+        .promote_to_l1(&id)
+        .await
+        .expect("promote imported learning to l1");
 
     let all = store.list_all().await.expect("list_all");
     assert_eq!(all.len(), 1);
@@ -324,4 +335,53 @@ async fn shared_store_dedups_on_restart() {
         "should deduplicate canonical and shared copies"
     );
     assert_eq!(all[0].id, id);
+}
+
+#[tokio::test]
+async fn shared_sync_skips_l1_and_attempts_l2() {
+    use std::time::Duration;
+    use terraphim_agent::shared_learning::{GiteaWikiClient, GiteaWikiConfig, WikiSyncService};
+
+    let store = create_store().await;
+
+    let l1 = SharedLearning::new(
+        "L1 only".to_string(),
+        "content".to_string(),
+        SharedLearningSource::Manual,
+        "test-agent".to_string(),
+    );
+    let l1_id = l1.id.clone();
+    store.insert(l1).await.expect("insert l1");
+    store.promote_to_l1(&l1_id).await.expect("promote l1");
+
+    let mut l2 = SharedLearning::new(
+        "L2 sync".to_string(),
+        "content".to_string(),
+        SharedLearningSource::Manual,
+        "test-agent".to_string(),
+    );
+    l2.promote_to_l1();
+    l2.promote_to_l2();
+    store.insert(l2).await.expect("insert l2");
+
+    let learnings = store.list_all().await.expect("list_all");
+    assert_eq!(learnings.len(), 2);
+
+    let config = GiteaWikiConfig {
+        gitea_url: "https://example.invalid".to_string(),
+        token: "test-token".to_string(),
+        owner: "terraphim".to_string(),
+        repo: "terraphim-ai".to_string(),
+        robot_path: "/bin/false".to_string(),
+        timeout: Duration::from_secs(1),
+    };
+    let service = WikiSyncService::new(GiteaWikiClient::new(config));
+    let report = service.sync_batch(&learnings).await;
+
+    assert_eq!(report.total, 2);
+    assert_eq!(report.skipped, 1, "L1 learning should be skipped");
+    assert_eq!(
+        report.failed, 1,
+        "L2 sync should fail with /bin/false robot"
+    );
 }

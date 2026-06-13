@@ -458,33 +458,33 @@ fn resolve_reviewer_verdict(
 
     let mut last_parse_reason = "no parseable reviewer verdict".to_string();
     for comment in candidates {
-        if let Ok(verdict) = pr_review::parse_verdict(&comment.body, comment.id) {
-            return Ok((verdict, comment.id));
-        }
-        match crate::pr_gate_result::extract_gate_result(&comment.body) {
-            Ok(gate) if gate.agent == "pr-reviewer" || gate.context == "adf/pr-reviewer" => {
-                if gate.pr_number != pr_number {
-                    last_parse_reason = format!(
-                        "gate result PR #{} does not match PR #{}",
-                        gate.pr_number, pr_number
-                    );
-                    continue;
+        match pr_review::parse_verdict(&comment.body, comment.id) {
+            Ok(verdict) => return Ok((verdict, comment.id)),
+            Err(parse_err) => match crate::pr_gate_result::extract_gate_result(&comment.body) {
+                Ok(gate) if gate.agent == "pr-reviewer" || gate.context == "adf/pr-reviewer" => {
+                    if gate.pr_number != pr_number {
+                        last_parse_reason = format!(
+                            "gate result PR #{} does not match PR #{}",
+                            gate.pr_number, pr_number
+                        );
+                        continue;
+                    }
+                    if !head_matches_footer(head_sha, &gate.head_sha) {
+                        last_parse_reason = format!(
+                            "gate result head {} does not match PR head {}",
+                            gate.head_sha, head_sha
+                        );
+                        continue;
+                    }
+                    return Ok((verdict_from_gate_result(&gate, comment.id), comment.id));
                 }
-                if !head_matches_footer(head_sha, &gate.head_sha) {
-                    last_parse_reason = format!(
-                        "gate result head {} does not match PR head {}",
-                        gate.head_sha, head_sha
-                    );
-                    continue;
+                Ok(_) => {
+                    last_parse_reason = "gate result is not from pr-reviewer".to_string();
                 }
-                return Ok((verdict_from_gate_result(&gate, comment.id), comment.id));
-            }
-            Ok(_) => {
-                last_parse_reason = "gate result is not from pr-reviewer".to_string();
-            }
-            Err(e) => {
-                last_parse_reason = format!("{e}");
-            }
+                Err(gate_err) => {
+                    last_parse_reason = format!("{gate_err}; {}", describe_parse_error(parse_err));
+                }
+            },
         }
     }
     Err(VerdictResolveError::ParseError {
@@ -510,11 +510,7 @@ fn verdict_from_gate_result(
     };
     let all_criteria_met = matches!(gate.status, GateStatus::Pass | GateStatus::Concerns)
         && gate.blocking_findings == 0;
-    let commit_short_hash = gate
-        .head_sha
-        .chars()
-        .take(7)
-        .collect::<String>();
+    let commit_short_hash = gate.head_sha.chars().take(7).collect::<String>();
 
     ReviewVerdict {
         confidence: gate.confidence,
@@ -595,16 +591,16 @@ pub fn evaluate_pr_verdict(
 
     // 2. Structural layer: accept either a structural-pr-review comment or a
     //    canonical `adf:gate-result` block posted by the pr-reviewer gate.
-    let (verdict, verdict_comment_id) = match resolve_reviewer_verdict(comments, pr.number, &pr.head_sha)
-    {
-        Ok(v) => v,
-        Err(VerdictResolveError::NoReviewerComment) => {
-            return EvaluationOutcome::NoReviewerComment;
-        }
-        Err(VerdictResolveError::ParseError { reason }) => {
-            return EvaluationOutcome::ParseError { reason };
-        }
-    };
+    let (verdict, verdict_comment_id) =
+        match resolve_reviewer_verdict(comments, pr.number, &pr.head_sha) {
+            Ok(v) => v,
+            Err(VerdictResolveError::NoReviewerComment) => {
+                return EvaluationOutcome::NoReviewerComment;
+            }
+            Err(VerdictResolveError::ParseError { reason }) => {
+                return EvaluationOutcome::ParseError { reason };
+            }
+        };
     let latest = comments
         .iter()
         .find(|c| c.id == verdict_comment_id)
@@ -1253,9 +1249,8 @@ mod tests {
     fn evaluate_verdict_accepts_canonical_gate_result_comment() {
         let head = "476188e8dcccc958176dfc31cbd6ad12d3cf07c5";
         let p = pr(2376, "root", head, 100);
-        let body = format!(
-            "Structural review summary.\n\n<!-- adf:gate-result\n{{\n  \"schema_version\": 1,\n  \"agent\": \"pr-reviewer\",\n  \"context\": \"adf/pr-reviewer\",\n  \"pr_number\": 2376,\n  \"head_sha\": \"476188e\",\n  \"status\": \"concerns\",\n  \"confidence\": 4,\n  \"blocking_findings\": 0,\n  \"summary\": \"pass with concerns\"\n}}\n-->"
-        );
+        let body = "Structural review summary.\n\n<!-- adf:gate-result\n{\n  \"schema_version\": 1,\n  \"agent\": \"pr-reviewer\",\n  \"context\": \"adf/pr-reviewer\",\n  \"pr_number\": 2376,\n  \"head_sha\": \"476188e\",\n  \"status\": \"concerns\",\n  \"confidence\": 4,\n  \"blocking_findings\": 0,\n  \"summary\": \"pass with concerns\"\n}\n-->"
+            .to_string();
         let c = comment(9, PR_REVIEWER_LOGIN, &body, "2026-01-02T00:00:00Z");
         let out = evaluate_pr_verdict(&p, &[c], &[], &AutoMergeCriteria::default(), &[]);
         assert!(

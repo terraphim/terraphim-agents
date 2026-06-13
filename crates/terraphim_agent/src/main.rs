@@ -1088,6 +1088,8 @@ enum SharedLearningSub {
     Import,
     /// Show shared learning statistics by trust level
     Stats,
+    /// Sync L2/L3 learnings to Gitea wiki
+    Sync,
     /// Inject learnings from shared directory into local store
     #[cfg(feature = "cross-agent-injection")]
     Inject {
@@ -4003,6 +4005,14 @@ async fn run_shared_learning_command(
                         .promote_to_l2(&id)
                         .await
                         .map_err(|e| anyhow::anyhow!("{}", e))?;
+                    let fetched = store.get(&id).await.map_err(|e| anyhow::anyhow!("{}", e))?;
+                    if fetched.trust_level != TrustLevel::L2 {
+                        return Err(anyhow::anyhow!(
+                            "Promote to L2 had no effect (current trust level: {}). \
+                             Learning must be promotable to L2.",
+                            fetched.trust_level
+                        ));
+                    }
                     println!("Promoted learning {} to L2 (Peer-Validated).", id);
                 }
                 TrustLevel::L3 => {
@@ -4010,6 +4020,13 @@ async fn run_shared_learning_command(
                         .promote_to_l3(&id)
                         .await
                         .map_err(|e| anyhow::anyhow!("{}", e))?;
+                    let fetched = store.get(&id).await.map_err(|e| anyhow::anyhow!("{}", e))?;
+                    if fetched.trust_level != TrustLevel::L3 {
+                        return Err(anyhow::anyhow!(
+                            "Promote to L3 had no effect (current trust level: {}).",
+                            fetched.trust_level
+                        ));
+                    }
                     println!("Promoted learning {} to L3 (Human-Approved).", id);
                 }
                 TrustLevel::L1 => {
@@ -4054,18 +4071,20 @@ async fn run_shared_learning_command(
                 .with_error_context(local.error_output.clone())
                 .with_keywords(local.tags.clone());
 
-                if let Some(ref correction) = local.correction {
-                    let shared = shared.with_correction(correction.clone());
-                    store
-                        .insert(shared)
-                        .await
-                        .map_err(|e| anyhow::anyhow!("{}", e))?;
+                let shared = if let Some(ref correction) = local.correction {
+                    shared.with_correction(correction.clone())
                 } else {
-                    store
-                        .insert(shared)
-                        .await
-                        .map_err(|e| anyhow::anyhow!("{}", e))?;
-                }
+                    shared
+                };
+                let id = shared.id.clone();
+                store
+                    .insert(shared)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{}", e))?;
+                store
+                    .promote_to_l1(&id)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{}", e))?;
                 imported += 1;
             }
 
@@ -4073,6 +4092,40 @@ async fn run_shared_learning_command(
                 "Imported {} local learning(s) into shared store at L1.",
                 imported
             );
+            Ok(())
+        }
+        SharedLearningSub::Sync => {
+            use terraphim_agent::shared_learning::{
+                GiteaWikiClient, GiteaWikiConfig, WikiSyncService,
+            };
+
+            let wiki_config = GiteaWikiConfig::from_env().map_err(|e| anyhow::anyhow!("{}", e))?;
+            let client = GiteaWikiClient::new(wiki_config);
+            let service = WikiSyncService::new(client);
+            let learnings = store
+                .list_all()
+                .await
+                .map_err(|e| anyhow::anyhow!("{}", e))?;
+
+            if learnings.is_empty() {
+                println!("No shared learnings to sync.");
+                return Ok(());
+            }
+
+            let report = service.sync_batch(&learnings).await;
+            println!("Wiki sync complete:");
+            println!("  Total:   {}", report.total);
+            println!("  Created: {}", report.created);
+            println!("  Updated: {}", report.updated);
+            println!("  Skipped: {}", report.skipped);
+            println!("  Failed:  {}", report.failed);
+
+            if report.failed > 0 {
+                return Err(anyhow::anyhow!(
+                    "Wiki sync finished with {} failure(s)",
+                    report.failed
+                ));
+            }
             Ok(())
         }
         SharedLearningSub::Stats => {

@@ -818,13 +818,9 @@ impl AgentOrchestrator {
                 // 4. Open a deduplicated [ADF] tracking issue. Gitea search is
                 //    the durable dedup source; the in-memory TTL cache is a
                 //    fast-path to skip redundant API calls within a tick window.
-                let scope = format!("{project}");
-                let failure_key = pr_gate::adf_failure_key(
-                    &scope,
-                    pr_number,
-                    &head_sha,
-                    "auto-merge-failed",
-                );
+                let scope = project.to_string();
+                let failure_key =
+                    pr_gate::adf_failure_key(&scope, pr_number, &head_sha, "auto-merge-failed");
                 if self
                     .auto_merge_failure_dedupe
                     .is_recent(&project, pr_number, &head_sha)
@@ -1069,12 +1065,8 @@ impl AgentOrchestrator {
                     .join("\n")
             };
             let scope = format!("{}/{}", gitea.owner, gitea.repo);
-            let failure_key = pr_gate::adf_failure_key(
-                &scope,
-                pr_number,
-                &merge_sha,
-                "post-merge-gate-reverted",
-            );
+            let failure_key =
+                pr_gate::adf_failure_key(&scope, pr_number, &merge_sha, "post-merge-gate-reverted");
             let body = format!(
                 "Auto-merged PR #{pr_number} on project `{project}` failed the post-merge test gate.\n\n\
                  Merge SHA: `{merge_sha}`\n\

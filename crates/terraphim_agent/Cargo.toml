@@ -32,6 +32,15 @@ shared-learning = [
     "terraphim_types/kg-integration",
 ]
 cross-agent-injection = ["shared-learning"]
+# Stub: command executor gates Firecracker paths; full integration not vendored here.
+firecracker = []
+
+[lints.rust]
+unexpected_cfgs = "allow"
+
+[lints.clippy]
+collapsible_if = "allow"
+enum_variant_names = "allow"
 
 [dependencies]
 anyhow = { workspace = true }

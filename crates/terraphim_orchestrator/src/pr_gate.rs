@@ -242,12 +242,7 @@ pub fn failed_required_contexts(
 ///
 /// Format: `ADF-Failure-Key: {scope}#{pr}:{head_sha_prefix}:{failure_kind}`
 /// where `scope` is a project id or `owner/repo`.
-pub fn adf_failure_key(
-    scope: &str,
-    pr_number: u64,
-    head_sha: &str,
-    failure_kind: &str,
-) -> String {
+pub fn adf_failure_key(scope: &str, pr_number: u64, head_sha: &str, failure_kind: &str) -> String {
     let sha_prefix = &head_sha[..head_sha.len().min(12)];
     format!("ADF-Failure-Key: {scope}#{pr_number}:{sha_prefix}:{failure_kind}")
 }
@@ -547,7 +542,12 @@ mod tests {
 
     #[test]
     fn adf_failure_key_format() {
-        let key = adf_failure_key("terraphim/terraphim-ai", 42, "abc123def456789", "auto-merge-failed");
+        let key = adf_failure_key(
+            "terraphim/terraphim-ai",
+            42,
+            "abc123def456789",
+            "auto-merge-failed",
+        );
         assert_eq!(
             key,
             "ADF-Failure-Key: terraphim/terraphim-ai#42:abc123def456:auto-merge-failed"

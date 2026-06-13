@@ -592,9 +592,7 @@ impl GiteaTracker {
         match self.search_issues_by_title(dedup_key).await {
             Ok(ids) if !ids.is_empty() => {
                 let issue_number = ids[0];
-                let update = format!(
-                    "**Recurring ADF failure** (same dedup key)\n\n{body}"
-                );
+                let update = format!("**Recurring ADF failure** (same dedup key)\n\n{body}");
                 self.post_comment(issue_number, &update).await?;
                 tracing::debug!(
                     issue_number,

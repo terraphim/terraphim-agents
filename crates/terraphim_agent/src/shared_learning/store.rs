@@ -347,6 +347,9 @@ impl SharedLearningStore {
         let learning = index
             .get_mut(id)
             .ok_or_else(|| StoreError::NotFound(id.to_string()))?;
+        if learning.trust_level == TrustLevel::L0 {
+            learning.promote_to_l1();
+        }
         learning.promote_to_l2();
         let updated = learning.clone();
         drop(index);
