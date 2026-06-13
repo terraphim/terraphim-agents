@@ -254,9 +254,8 @@ fn dedup_marker_line(dedup_key: &str) -> String {
 }
 
 fn issue_body_has_dedup_marker(body: &Option<String>, marker: &str) -> bool {
-    body.as_deref().is_some_and(|text| {
-        text.lines().any(|line| line.trim() == marker.trim())
-    })
+    body.as_deref()
+        .is_some_and(|text| text.lines().any(|line| line.trim() == marker.trim()))
 }
 
 impl GiteaTracker {
