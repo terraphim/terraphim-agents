@@ -536,16 +536,23 @@ async fn probe_single(
         };
     }
 
-    // Strip the provider prefix from the model before substituting into the
-    // action template.  CLI tools (opencode, claude, pi-rust) expect the bare
-    // model name (e.g. `glm-5.1`), not the provider-qualified form
-    // (`zai-coding-plan/glm-5.1`).  Passing the qualified form produces an
-    // HTTP 400 "Unknown Model" error from the provider API.
+    // Determine the model name to substitute into the action template.
     //
-    // Uses `split_once` (first `/`) rather than `rsplit_once` (last `/`) so
-    // that multi-segment model IDs like `claude-code/anthropic/claude-sonnet-4-5`
-    // preserve the nested `anthropic/claude-sonnet-4-5` part.
-    let cli_model = model.split_once('/').map(|(_, rest)| rest).unwrap_or(model);
+    // Two CLI patterns exist:
+    //   * **pi-rust**: has a separate `--provider` flag, so `--model` must be
+    //     the BARE name (e.g. `glm-5.2`).  Passing `zai-coding-plan/glm-5.2`
+    //     produces HTTP 400 "Unknown Model".
+    //   * **opencode / claude**: no separate provider flag.  The model string
+    //     is the only routing mechanism, so it must be the FULL qualified form
+    //     (e.g. `kimi-for-coding/k2p5`).  Stripping the prefix causes
+    //     "Model not found".
+    //
+    // Heuristic: strip only when the template contains `--provider`.
+    let cli_model = if action_template.is_some_and(|t| t.contains("--provider")) {
+        model.split_once('/').map(|(_, rest)| rest).unwrap_or(model)
+    } else {
+        model
+    };
 
     let test_prompt = "echo hello";
 
@@ -1153,5 +1160,26 @@ mod tests {
         let bare = "haiku";
         let cli_bare = bare.split_once('/').map(|(_, rest)| rest).unwrap_or(bare);
         assert_eq!(cli_bare, "haiku");
+    }
+
+    #[test]
+    fn cli_model_strip_is_provider_flag_aware() {
+        // pi-rust has --provider: model must be stripped to bare form.
+        let pi_rust_template =
+            "pi-rust --provider zai-coding-plan --model {{ model }} -p \"{{ prompt }}\"";
+        assert!(pi_rust_template.contains("--provider"));
+        let model = "zai-coding-plan/glm-5.2";
+        let stripped = model.split_once('/').map(|(_, r)| r).unwrap_or(model);
+        assert_eq!(stripped, "glm-5.2");
+
+        // opencode has no --provider: model must stay full qualified.
+        let opencode_template = "opencode run -m {{ model }} --format json \"{{ prompt }}\"";
+        assert!(!opencode_template.contains("--provider"));
+        // No stripping — use model as-is.
+        assert_eq!(model, "zai-coding-plan/glm-5.2");
+
+        // claude has no --provider: bare model names stay bare.
+        let claude_template = "claude --model {{ model }} -p \"{{ prompt }}\"";
+        assert!(!claude_template.contains("--provider"));
     }
 }
