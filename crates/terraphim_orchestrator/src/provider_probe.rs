@@ -510,7 +510,16 @@ async fn probe_single(
     let timestamp = chrono::Utc::now().to_rfc3339();
 
     // C1 gate: skip probe for any provider not in the subscription allow-list.
-    if !crate::config::is_allowed_provider(model) {
+    // When the model string contains a `/` (e.g. `zai-coding-plan/glm-5.1`),
+    // the prefix is checked directly.  When the model is a bare name (e.g.
+    // `glm-5.1`), we fall back to the `provider` field from the routing rule,
+    // constructing the qualified form for the check.
+    let c1_subject = if model.contains('/') {
+        model.to_string()
+    } else {
+        format!("{provider}/{model}")
+    };
+    if !crate::config::is_allowed_provider(&c1_subject) {
         warn!(
             model = %model,
             provider = %provider,
@@ -527,12 +536,22 @@ async fn probe_single(
         };
     }
 
+    // Strip the provider prefix from the model before substituting into the
+    // action template.  CLI tools (opencode, claude, pi-rust) expect the bare
+    // model name (e.g. `glm-5.1`), not the provider-qualified form
+    // (`zai-coding-plan/glm-5.1`).  Passing the qualified form produces an
+    // HTTP 400 "Unknown Model" error from the provider API.
+    let cli_model = model
+        .rsplit_once('/')
+        .map(|(_, bare)| bare)
+        .unwrap_or(model);
+
     let test_prompt = "echo hello";
 
     let action = match action_template {
         Some(tmpl) => tmpl
-            .replace("{{ model }}", model)
-            .replace("{{model}}", model)
+            .replace("{{ model }}", cli_model)
+            .replace("{{model}}", cli_model)
             .replace("{{ prompt }}", test_prompt)
             .replace("{{prompt}}", test_prompt),
         None => {
@@ -1085,5 +1104,33 @@ mod tests {
             terraphim_spawner::health::CircuitState::Closed
         ));
         assert!(map.is_healthy("unknown-provider"));
+    }
+
+    #[test]
+    fn c1_check_uses_provider_for_bare_model() {
+        // A bare model like "glm-5.1" must pass the C1 gate when the provider
+        // is in the allow-list, even though the bare name itself is unknown.
+        let c1_subject = "zai-coding-plan/glm-5.1";
+        assert!(crate::config::is_allowed_provider(c1_subject));
+
+        // Bare "glm-5.1" alone should fail the check.
+        assert!(!crate::config::is_allowed_provider("glm-5.1"));
+    }
+
+    #[test]
+    fn cli_model_strips_provider_prefix() {
+        // The CLI tool must receive the bare model name without the
+        // provider prefix, otherwise the API rejects it.
+        let model = "zai-coding-plan/glm-5.1";
+        let cli_model = model
+            .rsplit_once('/')
+            .map(|(_, bare)| bare)
+            .unwrap_or(model);
+        assert_eq!(cli_model, "glm-5.1");
+
+        // Bare model should be unchanged.
+        let bare = "haiku";
+        let cli_bare = bare.rsplit_once('/').map(|(_, b)| b).unwrap_or(bare);
+        assert_eq!(cli_bare, "haiku");
     }
 }
