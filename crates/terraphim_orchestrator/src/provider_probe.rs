@@ -510,16 +510,9 @@ async fn probe_single(
     let timestamp = chrono::Utc::now().to_rfc3339();
 
     // C1 gate: skip probe for any provider not in the subscription allow-list.
-    // Try multiple forms to handle qualified models, bare models with
-    // full-length provider prefixes, and bare models with provider aliases:
-    //   1. model as-is (covers `zai-coding-plan/glm-5.1`)
-    //   2. `provider/model` (covers bare model + full prefix like `kimi-for-coding`)
-    //   3. provider alone (covers alias like `kimi` when model is `k2p5`)
-    let c1_allowed = crate::config::is_allowed_provider(model)
-        || (!model.contains('/')
-            && crate::config::is_allowed_provider(&format!("{provider}/{model}")))
-        || crate::config::is_allowed_provider(provider);
-    if !c1_allowed {
+    // Uses the shared helper that tries model, provider/model, and provider
+    // alone to handle qualified, bare, and alias-based routes.
+    if !crate::config::is_allowed_model(model, provider) {
         warn!(
             model = %model,
             provider = %provider,
@@ -1118,11 +1111,19 @@ mod tests {
     fn c1_check_uses_provider_for_bare_model() {
         // A bare model like "glm-5.1" must pass the C1 gate when the provider
         // is in the allow-list, even though the bare name itself is unknown.
-        let c1_subject = "zai-coding-plan/glm-5.1";
-        assert!(crate::config::is_allowed_provider(c1_subject));
+        assert!(crate::config::is_allowed_model(
+            "glm-5.1",
+            "zai-coding-plan"
+        ));
 
-        // Bare "glm-5.1" alone should fail the check.
+        // Bare "glm-5.1" alone (no provider context) should fail.
         assert!(!crate::config::is_allowed_provider("glm-5.1"));
+
+        // Qualified model passes regardless of provider arg.
+        assert!(crate::config::is_allowed_model(
+            "zai-coding-plan/glm-5.2",
+            "anything"
+        ));
     }
 
     #[test]

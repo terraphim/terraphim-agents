@@ -1361,6 +1361,21 @@ pub fn is_allowed_provider(provider_or_model: &str) -> bool {
         || ALLOWED_PROVIDER_PREFIXES.contains(&provider_or_model)
 }
 
+/// C1 allow-list check for a model that may be bare, qualified, or paired
+/// with a separate provider string.  Tries three forms in order:
+///
+/// 1. `model` as-is (covers `zai-coding-plan/glm-5.2`)
+/// 2. `provider/model` (covers bare model + full prefix)
+/// 3. `provider` alone (covers alias or full prefix without model)
+///
+/// Used by the provider probe and the spawn-time allow-list gate so both
+/// paths apply the same logic.
+pub fn is_allowed_model(model: &str, provider: &str) -> bool {
+    is_allowed_provider(model)
+        || (!model.contains('/') && is_allowed_provider(&format!("{provider}/{model}")))
+        || is_allowed_provider(provider)
+}
+
 /// Validate that a `model` / `fallback_model` string routes through an
 /// allowed subscription provider. Returns `Ok(())` for allowed strings,
 /// `Err(OrchestratorError::BannedProvider)` for banned ones.

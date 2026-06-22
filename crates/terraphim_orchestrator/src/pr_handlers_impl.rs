@@ -229,13 +229,18 @@ impl AgentOrchestrator {
         // Routing may suggest a banned provider (e.g. via stale KG rules); the
         // subscription-only allow-list must still short-circuit the spawn so
         // unsanctioned providers never launch.
+        //
+        // Uses `is_allowed_model` which tries model, provider/model, and
+        // provider alone — handling bare models and provider aliases that
+        // the KG router may produce.
         let routed_model = decision.candidate.model.clone();
+        let routed_provider = &decision.candidate.provider.name;
         let effective_cli = if decision.candidate.cli_tool.is_empty() {
             def.cli_tool.clone()
         } else {
             decision.candidate.cli_tool.clone()
         };
-        if !routed_model.is_empty() && !config::is_allowed_provider(&routed_model) {
+        if !routed_model.is_empty() && !config::is_allowed_model(&routed_model, routed_provider) {
             warn!(
                 agent = %def.name,
                 pr_number,
