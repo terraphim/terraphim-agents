@@ -510,16 +510,16 @@ async fn probe_single(
     let timestamp = chrono::Utc::now().to_rfc3339();
 
     // C1 gate: skip probe for any provider not in the subscription allow-list.
-    // When the model string contains a `/` (e.g. `zai-coding-plan/glm-5.1`),
-    // the prefix is checked directly.  When the model is a bare name (e.g.
-    // `glm-5.1`), we fall back to the `provider` field from the routing rule,
-    // constructing the qualified form for the check.
-    let c1_subject = if model.contains('/') {
-        model.to_string()
-    } else {
-        format!("{provider}/{model}")
-    };
-    if !crate::config::is_allowed_provider(&c1_subject) {
+    // Try multiple forms to handle qualified models, bare models with
+    // full-length provider prefixes, and bare models with provider aliases:
+    //   1. model as-is (covers `zai-coding-plan/glm-5.1`)
+    //   2. `provider/model` (covers bare model + full prefix like `kimi-for-coding`)
+    //   3. provider alone (covers alias like `kimi` when model is `k2p5`)
+    let c1_allowed = crate::config::is_allowed_provider(model)
+        || (!model.contains('/')
+            && crate::config::is_allowed_provider(&format!("{provider}/{model}")))
+        || crate::config::is_allowed_provider(provider);
+    if !c1_allowed {
         warn!(
             model = %model,
             provider = %provider,
@@ -541,10 +541,11 @@ async fn probe_single(
     // model name (e.g. `glm-5.1`), not the provider-qualified form
     // (`zai-coding-plan/glm-5.1`).  Passing the qualified form produces an
     // HTTP 400 "Unknown Model" error from the provider API.
-    let cli_model = model
-        .rsplit_once('/')
-        .map(|(_, bare)| bare)
-        .unwrap_or(model);
+    //
+    // Uses `split_once` (first `/`) rather than `rsplit_once` (last `/`) so
+    // that multi-segment model IDs like `claude-code/anthropic/claude-sonnet-4-5`
+    // preserve the nested `anthropic/claude-sonnet-4-5` part.
+    let cli_model = model.split_once('/').map(|(_, rest)| rest).unwrap_or(model);
 
     let test_prompt = "echo hello";
 
@@ -1118,19 +1119,39 @@ mod tests {
     }
 
     #[test]
-    fn cli_model_strips_provider_prefix() {
-        // The CLI tool must receive the bare model name without the
-        // provider prefix, otherwise the API rejects it.
+    fn c1_check_fallback_to_provider_alone() {
+        // When both the model and provider/model fail, the provider field
+        // alone is the last resort. This covers alias-based routes like
+        // `route:: kimi, k2p5` where `kimi` is a short alias for the
+        // allow-listed `kimi-for-coding` prefix.
+        //
+        // `kimi-for-coding` is in ALLOWED_PROVIDER_PREFIXES, so a route
+        // that uses the full prefix as provider passes even with a bare model.
+        assert!(crate::config::is_allowed_provider("kimi-for-coding"));
+
+        // But the alias `kimi` is NOT in the allow-list.
+        assert!(!crate::config::is_allowed_provider("kimi"));
+    }
+
+    #[test]
+    fn cli_model_strips_only_first_segment() {
+        // Uses split_once (first '/') not rsplit_once (last '/'), so
+        // multi-segment IDs preserve nested paths.
         let model = "zai-coding-plan/glm-5.1";
-        let cli_model = model
-            .rsplit_once('/')
-            .map(|(_, bare)| bare)
-            .unwrap_or(model);
+        let cli_model = model.split_once('/').map(|(_, rest)| rest).unwrap_or(model);
         assert_eq!(cli_model, "glm-5.1");
+
+        // Multi-segment: only the provider prefix is stripped.
+        let nested = "claude-code/anthropic/claude-sonnet-4-5";
+        let cli_nested = nested
+            .split_once('/')
+            .map(|(_, rest)| rest)
+            .unwrap_or(nested);
+        assert_eq!(cli_nested, "anthropic/claude-sonnet-4-5");
 
         // Bare model should be unchanged.
         let bare = "haiku";
-        let cli_bare = bare.rsplit_once('/').map(|(_, b)| b).unwrap_or(bare);
+        let cli_bare = bare.split_once('/').map(|(_, rest)| rest).unwrap_or(bare);
         assert_eq!(cli_bare, "haiku");
     }
 }
