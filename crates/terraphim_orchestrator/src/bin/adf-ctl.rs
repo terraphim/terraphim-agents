@@ -10,7 +10,6 @@ use hmac::{Hmac, Mac};
 use jiff::Timestamp;
 use serde::Serialize;
 use sha2::Sha256;
-#[cfg(unix)]
 use std::io::Read;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -263,6 +262,34 @@ fn parse_agent_names_from_toml(path: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
+/// Collect agent `name = "..."` entries from the orchestrator TOML
+/// and all `conf.d/*.toml` files alongside it.
+fn parse_agent_names_from_confd(orchestrator_toml: &Path) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    if orchestrator_toml.exists() {
+        names.extend(parse_agent_names_from_toml(orchestrator_toml)?);
+    }
+    if let Some(conf_d) = orchestrator_toml.parent().map(|p| p.join("conf.d")) {
+        let pattern = conf_d.join("*.toml");
+        let pattern_str = pattern.to_string_lossy().to_string();
+        for entry in
+            glob::glob(&pattern_str).with_context(|| format!("failed to glob {}", pattern_str))?
+        {
+            match entry {
+                Ok(path) => {
+                    if let Ok(file_names) = parse_agent_names_from_toml(&path) {
+                        names.extend(file_names);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("glob error: {}", e);
+                }
+            }
+        }
+    }
+    Ok(names)
+}
+
 // --- Payload construction ---
 
 fn build_payload(agent_name: &str, context: &str) -> String {
@@ -347,7 +374,18 @@ fn resolve_secret(local: bool, explicit: Option<&str>, host: &str) -> Result<Str
 
 // --- SSH transport ---
 
+/// Detect whether we are running on the orchestrator host by checking
+/// for the well-known orchestrator TOML path. When true, SSH commands
+/// use local execution to avoid keyboard-interactive 2FA that
+/// conflicts with `BatchMode=yes`.
+fn is_on_orchestrator_host() -> bool {
+    Path::new(DEFAULT_ORCHESTRATOR_TOML).exists()
+}
+
 fn ssh_run(host: &str, remote_cmd: &str) -> Result<(String, String, i32)> {
+    if is_on_orchestrator_host() {
+        return local_run(remote_cmd);
+    }
     let output = Command::new("ssh")
         .arg("-o")
         .arg("BatchMode=yes")
@@ -638,7 +676,7 @@ fn cmd_trigger(
     let payload = build_payload(name, context);
     let sig = sign_payload(&secret, payload.as_bytes());
 
-    if local {
+    if local || is_on_orchestrator_host() {
         // Direct curl call (no SSH)
         let mut child = Command::new("curl")
             .arg("-s")
@@ -1036,18 +1074,18 @@ fn cmd_agents(local: bool, host: &str, format: OutputFormat) -> Result<()> {
     if local {
         println!("[local mode]");
     }
-    let agents = if local {
+    let agents = if local || is_on_orchestrator_host() {
         // Discover local config and parse agent names from it
         let mut names = if let Some(config_path) = discover_local_config() {
             parse_agent_names_from_toml(&config_path)?
         } else {
             Vec::new()
         };
-        // Fallback to orchestrator.toml if no local config found or it had no names
+        // Also parse conf.d/*.toml when using the DEFAULT_ORCHESTRATOR_TOML path
         if names.is_empty() {
             let orchestrator_toml = Path::new(DEFAULT_ORCHESTRATOR_TOML);
             if orchestrator_toml.exists() {
-                names = parse_agent_names_from_toml(orchestrator_toml)?;
+                names = parse_agent_names_from_confd(orchestrator_toml)?;
             }
         }
         names.sort();
