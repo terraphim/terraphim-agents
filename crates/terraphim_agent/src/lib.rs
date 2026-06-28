@@ -17,8 +17,12 @@ pub mod robot;
 // Forgiving CLI - always available for typo-tolerant parsing
 pub mod forgiving;
 
-// MCP Tool Index - for discovering and searching MCP tools
-pub mod mcp_tool_index;
+// MCP Tool Index - re-exported from the standalone `terraphim_mcp_search` crate
+// (terraphim-agents#64). The implementation was extracted verbatim on
+// 2026-06-28; source of truth is `crates/terraphim_mcp_search` in the
+// `terraphim-ai` workspace, published as `terraphim_mcp_search v0.1.0` to the
+// terraphim registry. Use `terraphim_mcp_search::McpToolIndex` directly.
+pub use terraphim_mcp_search::McpToolIndex;
 
 #[cfg(feature = "repl")]
 pub mod repl;

@@ -85,6 +85,9 @@ terraphim_rolegraph = { version = "1.0.0", registry = "terraphim" }
 terraphim_update = { version = "1.20.2", registry = "terraphim" }
 terraphim_hooks = { version = "1.20.2", registry = "terraphim" }
 terraphim_command_runtime = { version = "0.1.0", registry = "terraphim" }
+# MCP tool index — extracted from this crate on 2026-06-28, now consumed
+# from the terraphim registry. Issue: terraphim-agents#64.
+terraphim_mcp_search = { version = "0.1.0", registry = "terraphim" }
 terraphim_tracker = { path = "../terraphim_tracker", version = "1.0.0", registry = "terraphim" }
 terraphim_orchestrator = { path = "../terraphim_orchestrator", version = "1.20.2", registry = "terraphim" }
 terraphim_sessions = { version = "1.20.2", optional = true, features = ["tsa-full", "aider-connector", "search-index"], registry = "terraphim" }
