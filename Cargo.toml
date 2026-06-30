@@ -41,12 +41,22 @@ tracing = "0.1"
 tempfile = "3.27"
 rustls = { version = "0.23", default-features = false }
 rustls-webpki = "0.103.12"
+terraphim_config = { version = "1.20.2", registry = "terraphim" }
+terraphim_middleware = { version = "1.20.3", registry = "terraphim" }
+terraphim_types = { version = "1.20.2", registry = "terraphim" }
+terraphim_persistence = { version = "1.20.2", registry = "terraphim" }
+terraphim_automata = { version = "1.20.2", registry = "terraphim" }
+terraphim_rolegraph = { version = "1.20.2", registry = "terraphim" }
 
 [patch.crates-io]
 rustls-webpki = { git = "https://github.com/rustls/webpki.git", tag = "v/0.103.12" }
+terraphim_config = { version = "1.20.2", registry = "terraphim" }
+terraphim_middleware = { version = "1.20.3", registry = "terraphim" }
+terraphim_types = { version = "1.20.2", registry = "terraphim" }
+terraphim_persistence = { version = "1.20.2", registry = "terraphim" }
+terraphim_automata = { version = "1.20.2", registry = "terraphim" }
+terraphim_rolegraph = { version = "1.20.2", registry = "terraphim" }
 
 [profile.release]
 panic = "unwind"
 lto = false
-codegen-units = 1
-opt-level = 3
