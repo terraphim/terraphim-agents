@@ -535,6 +535,17 @@ pub struct AutoMergeConfig {
     /// `AutoMergeCriteria::min_confidence`. Default 5.
     #[serde(default = "default_auto_merge_min_confidence")]
     pub min_confidence: u8,
+    /// Exact Gitea logins recognised as automation accounts for the
+    /// agent-author auto-merge gate (Gitea terraphim-agents#73). Maps to
+    /// `AutoMergeCriteria::recognised_agent_logins`. Default
+    /// `["claude-code", "root"]`.
+    #[serde(default = "default_recognised_agent_logins")]
+    pub recognised_agent_logins: Vec<String>,
+    /// Login prefixes recognised as automation accounts for the agent-author
+    /// auto-merge gate (Gitea terraphim-agents#73). Maps to
+    /// `AutoMergeCriteria::recognised_agent_prefixes`. Default `["adf-"]`.
+    #[serde(default = "default_recognised_agent_prefixes")]
+    pub recognised_agent_prefixes: Vec<String>,
 }
 
 fn default_auto_merge_max_attempts() -> u32 {
@@ -549,12 +560,22 @@ fn default_auto_merge_min_confidence() -> u8 {
     5
 }
 
+fn default_recognised_agent_logins() -> Vec<String> {
+    crate::pr_review::default_recognised_agent_logins()
+}
+
+fn default_recognised_agent_prefixes() -> Vec<String> {
+    crate::pr_review::default_recognised_agent_prefixes()
+}
+
 impl Default for AutoMergeConfig {
     fn default() -> Self {
         Self {
             max_remediation_attempts: default_auto_merge_max_attempts(),
             max_dispatches_per_tick: default_auto_merge_max_dispatches_per_tick(),
             min_confidence: default_auto_merge_min_confidence(),
+            recognised_agent_logins: default_recognised_agent_logins(),
+            recognised_agent_prefixes: default_recognised_agent_prefixes(),
         }
     }
 }
@@ -4244,10 +4265,18 @@ max_remediation_attempts = 1
             max_remediation_attempts: 0,
             max_dispatches_per_tick: 7,
             min_confidence: 3,
+            recognised_agent_logins: vec!["implementation-swarm".to_string()],
+            recognised_agent_prefixes: vec!["adf-".to_string(), "bot-".to_string()],
         };
         let criteria = AutoMergeCriteria::from(&cfg);
         assert_eq!(criteria.max_remediation_attempts, 0);
         assert_eq!(criteria.min_confidence, 3);
+        // Gitea terraphim-agents#73: the author policy maps through.
+        assert_eq!(
+            criteria.recognised_agent_logins,
+            vec!["implementation-swarm"]
+        );
+        assert_eq!(criteria.recognised_agent_prefixes, vec!["adf-", "bot-"]);
         // Structural thresholds keep their defaults.
         let default = AutoMergeCriteria::default();
         assert_eq!(criteria.max_p0, default.max_p0);
@@ -4255,5 +4284,56 @@ max_remediation_attempts = 1
         assert_eq!(criteria.max_diff_loc, default.max_diff_loc);
         assert_eq!(criteria.require_all_criteria, default.require_all_criteria);
         assert_eq!(criteria.require_agent_author, default.require_agent_author);
+    }
+
+    #[test]
+    fn auto_merge_recognised_agents_deserialise_from_toml() {
+        // Gitea terraphim-agents#73: fleet logins/prefixes are
+        // operator-configurable via the [auto_merge] block.
+        let toml = r#"
+working_dir = "/tmp/t"
+
+[nightwatch]
+
+[compound_review]
+schedule = "0 2 * * *"
+repo_path = "/tmp/repo"
+
+[auto_merge]
+recognised_agent_logins = ["implementation-swarm", "build-runner", "pr-reviewer"]
+recognised_agent_prefixes = ["adf-", "atomic-"]
+"#;
+        let config = OrchestratorConfig::from_toml(toml).unwrap();
+        let am = config.auto_merge.as_ref().expect("auto_merge present");
+        assert_eq!(
+            am.recognised_agent_logins,
+            vec!["implementation-swarm", "build-runner", "pr-reviewer"]
+        );
+        assert_eq!(am.recognised_agent_prefixes, vec!["adf-", "atomic-"]);
+        // Untouched fields keep their defaults.
+        assert_eq!(am.max_remediation_attempts, 3);
+        assert_eq!(am.min_confidence, 5);
+    }
+
+    #[test]
+    fn auto_merge_recognised_agents_default_when_omitted() {
+        // Gitea terraphim-agents#73: omitting the new keys preserves the
+        // historical hardcoded policy (back-compat).
+        let toml = r#"
+working_dir = "/tmp/t"
+
+[nightwatch]
+
+[compound_review]
+schedule = "0 2 * * *"
+repo_path = "/tmp/repo"
+
+[auto_merge]
+min_confidence = 4
+"#;
+        let config = OrchestratorConfig::from_toml(toml).unwrap();
+        let am = config.auto_merge.as_ref().expect("auto_merge present");
+        assert_eq!(am.recognised_agent_logins, vec!["claude-code", "root"]);
+        assert_eq!(am.recognised_agent_prefixes, vec!["adf-"]);
     }
 }

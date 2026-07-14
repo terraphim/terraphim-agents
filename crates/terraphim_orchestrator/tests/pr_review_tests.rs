@@ -123,7 +123,10 @@ fn evaluate_rejects_human_author() {
     let v = parse_verdict(&load("go_5_5_clean.md"), 101).unwrap();
     let mut pr = agent_pr(120);
     pr.author_login = "alex".to_string();
-    assert!(!author_is_agent(&pr.author_login));
+    assert!(!author_is_agent(
+        &pr.author_login,
+        &AutoMergeCriteria::default()
+    ));
 
     match evaluate(&v, &pr, &AutoMergeCriteria::default()) {
         AutoMergeDecision::HumanReviewNeeded(reason) => {
@@ -134,6 +137,32 @@ fn evaluate_rejects_human_author() {
         }
         AutoMergeDecision::Merge => panic!("human author must never auto-merge"),
     }
+}
+
+#[test]
+fn evaluate_approves_fleet_author_when_configured() {
+    // Gitea terraphim-agents#73: a fleet account outside the `adf-*`
+    // convention auto-merges once listed in recognised_agent_logins.
+    let v = parse_verdict(&load("go_5_5_clean.md"), 101).unwrap();
+    let mut pr = agent_pr(120);
+    pr.author_login = "implementation-swarm".to_string();
+
+    // Default policy still blocks the fleet account.
+    assert!(!author_is_agent(
+        &pr.author_login,
+        &AutoMergeCriteria::default()
+    ));
+
+    let criteria = AutoMergeCriteria {
+        recognised_agent_logins: vec![
+            "claude-code".to_string(),
+            "root".to_string(),
+            "implementation-swarm".to_string(),
+        ],
+        ..AutoMergeCriteria::default()
+    };
+    let decision = evaluate(&v, &pr, &criteria);
+    assert_eq!(decision, AutoMergeDecision::Merge);
 }
 
 #[test]
