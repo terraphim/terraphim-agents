@@ -568,7 +568,9 @@ pub fn evaluate_pr_gates(
 ) -> EvaluationOutcome {
     use crate::pr_gate_result::GateStatus;
 
-    if criteria.require_agent_author && !crate::pr_review::author_is_agent(&pr.author_login) {
+    if criteria.require_agent_author
+        && !crate::pr_review::author_is_agent(&pr.author_login, criteria)
+    {
         return EvaluationOutcome::HumanReviewNeeded {
             reason: format!(
                 "author `{}` is not a recognised agent; human-authored PRs require manual merge",

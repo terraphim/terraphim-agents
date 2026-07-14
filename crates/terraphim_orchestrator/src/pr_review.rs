@@ -60,6 +60,14 @@ pub struct AutoMergeCriteria {
     pub require_all_criteria: bool,
     pub max_diff_loc: u32,
     pub require_agent_author: bool,
+    /// Exact Gitea logins recognised as automation accounts authorised to
+    /// open auto-merge-eligible PRs (Gitea terraphim-agents#73). Default
+    /// `["claude-code", "root"]`.
+    pub recognised_agent_logins: Vec<String>,
+    /// Login prefixes recognised as automation accounts (e.g. `adf-` matches
+    /// `adf-fleet`). Default `["adf-"]`. Empty prefixes are ignored so a
+    /// misconfigured `""` entry cannot silently disable the author gate.
+    pub recognised_agent_prefixes: Vec<String>,
     /// Maximum bounded autonomous remediation attempts per `(project, pr)`
     /// across fix revisions before escalating to human review (Gitea
     /// terraphim-ai#2264). Default 3. Setting it to `0` is an operational
@@ -77,6 +85,18 @@ pub fn default_max_remediation_attempts() -> u32 {
     3
 }
 
+/// Default exact logins recognised as automation accounts for the
+/// agent-author auto-merge gate (Gitea terraphim-agents#73).
+pub fn default_recognised_agent_logins() -> Vec<String> {
+    vec!["claude-code".to_string(), "root".to_string()]
+}
+
+/// Default login prefixes recognised as automation accounts for the
+/// agent-author auto-merge gate (Gitea terraphim-agents#73).
+pub fn default_recognised_agent_prefixes() -> Vec<String> {
+    vec!["adf-".to_string()]
+}
+
 impl Default for AutoMergeCriteria {
     fn default() -> Self {
         Self {
@@ -86,6 +106,8 @@ impl Default for AutoMergeCriteria {
             require_all_criteria: true,
             max_diff_loc: 10_000,
             require_agent_author: true,
+            recognised_agent_logins: default_recognised_agent_logins(),
+            recognised_agent_prefixes: default_recognised_agent_prefixes(),
             max_remediation_attempts: default_max_remediation_attempts(),
         }
     }
@@ -94,14 +116,20 @@ impl Default for AutoMergeCriteria {
 /// Map the operator-facing [`crate::config::AutoMergeConfig`] block into the
 /// pure-policy [`AutoMergeCriteria`] (Gitea terraphim-ai#2285).
 ///
-/// Maps operator-tunable fields from [`crate::config::AutoMergeConfig`].
-/// Structural thresholds (`max_p0`/`max_p1`/`require_*`) keep their defaults.
+/// Maps operator-tunable fields from [`crate::config::AutoMergeConfig`]
+/// (`min_confidence`, `max_remediation_attempts`, `max_diff_loc`,
+/// `recognised_agent_logins`, `recognised_agent_prefixes`). Structural
+/// thresholds (`max_p0`/`max_p1`/`require_*`) keep their defaults. This
+/// keeps `pr_review` a pure-policy module with no `Deserialize` derive on the
+/// criteria itself.
 impl From<&crate::config::AutoMergeConfig> for AutoMergeCriteria {
     fn from(cfg: &crate::config::AutoMergeConfig) -> Self {
         Self {
             min_confidence: cfg.min_confidence,
             max_remediation_attempts: cfg.max_remediation_attempts,
             max_diff_loc: cfg.max_diff_loc,
+            recognised_agent_logins: cfg.recognised_agent_logins.clone(),
+            recognised_agent_prefixes: cfg.recognised_agent_prefixes.clone(),
             ..Self::default()
         }
     }
@@ -190,7 +218,7 @@ pub fn parse_verdict(body: &str, comment_id: u64) -> Result<ReviewVerdict, Verdi
 /// 3. `verdict.p1_count <= criteria.max_p1`
 /// 4. `verdict.all_criteria_met || !criteria.require_all_criteria`
 /// 5. `pr.diff_loc <= criteria.max_diff_loc`
-/// 6. `!criteria.require_agent_author || author_is_agent(&pr.author_login)`
+/// 6. `!criteria.require_agent_author || author_is_agent(&pr.author_login, criteria)`
 ///
 /// When a gate fails the returned [`AutoMergeDecision::HumanReviewNeeded`]
 /// carries a short reason string suitable for posting back to the PR.
@@ -228,7 +256,7 @@ pub fn evaluate(
             pr.diff_loc, criteria.max_diff_loc
         ));
     }
-    if criteria.require_agent_author && !author_is_agent(&pr.author_login) {
+    if criteria.require_agent_author && !author_is_agent(&pr.author_login, criteria) {
         return AutoMergeDecision::HumanReviewNeeded(format!(
             "author `{}` is not a recognised agent; human-authored PRs require manual merge",
             pr.author_login
@@ -240,12 +268,19 @@ pub fn evaluate(
 /// Return `true` when `login` belongs to an automation account authorised to
 /// open auto-merge-eligible PRs.
 ///
-/// Policy: the login exactly matches `claude-code` or `root`, or starts with
-/// `adf-` (the ADF fleet agent prefix). Anything else — including human
+/// Policy (Gitea terraphim-agents#73): the login exactly matches an entry in
+/// `criteria.recognised_agent_logins`, or starts with any non-empty entry in
+/// `criteria.recognised_agent_prefixes`. Anything else — including human
 /// maintainers, bots from other tenants, and Renovate/Dependabot — is
-/// considered non-agent for auto-merge purposes.
-pub fn author_is_agent(login: &str) -> bool {
-    matches!(login, "claude-code" | "root") || login.starts_with("adf-")
+/// considered non-agent for auto-merge purposes. With the defaults this
+/// reproduces the historical behaviour: `claude-code`, `root`, or any
+/// `adf-*` login is recognised.
+pub fn author_is_agent(login: &str, criteria: &AutoMergeCriteria) -> bool {
+    criteria.recognised_agent_logins.iter().any(|l| l == login)
+        || criteria
+            .recognised_agent_prefixes
+            .iter()
+            .any(|p| !p.is_empty() && login.starts_with(p.as_str()))
 }
 
 /// Strip HTML attributes from `<h3 ...>` tags so that formatting variations
@@ -382,13 +417,66 @@ mod tests {
 
     #[test]
     fn author_is_agent_policy() {
-        assert!(author_is_agent("claude-code"));
-        assert!(author_is_agent("root"));
-        assert!(author_is_agent("adf-fleet"));
-        assert!(author_is_agent("adf-reviewer"));
-        assert!(!author_is_agent("alex"));
-        assert!(!author_is_agent("dependabot[bot]"));
-        assert!(!author_is_agent("renovate[bot]"));
+        let c = AutoMergeCriteria::default();
+        assert!(author_is_agent("claude-code", &c));
+        assert!(author_is_agent("root", &c));
+        assert!(author_is_agent("adf-fleet", &c));
+        assert!(author_is_agent("adf-reviewer", &c));
+        assert!(!author_is_agent("alex", &c));
+        assert!(!author_is_agent("implementation-swarm", &c));
+        assert!(!author_is_agent("dependabot[bot]", &c));
+        assert!(!author_is_agent("renovate[bot]", &c));
+    }
+
+    #[test]
+    fn author_is_agent_custom_logins() {
+        // Gitea terraphim-agents#73: fleet accounts that do not match the
+        // `adf-*` convention become recognised when listed explicitly.
+        let c = AutoMergeCriteria {
+            recognised_agent_logins: vec!["implementation-swarm".to_string()],
+            ..AutoMergeCriteria::default()
+        };
+        assert!(author_is_agent("implementation-swarm", &c));
+        // `adf-` prefix default still applies alongside the custom list.
+        assert!(author_is_agent("adf-fleet", &c));
+        // Defaults that were replaced are no longer recognised.
+        assert!(!author_is_agent("claude-code", &c));
+        assert!(!author_is_agent("root", &c));
+    }
+
+    #[test]
+    fn author_is_agent_custom_prefixes() {
+        let c = AutoMergeCriteria {
+            recognised_agent_prefixes: vec!["bot-".to_string()],
+            ..AutoMergeCriteria::default()
+        };
+        assert!(author_is_agent("bot-worker", &c));
+        assert!(!author_is_agent("adf-fleet", &c));
+        assert!(author_is_agent("claude-code", &c));
+    }
+
+    #[test]
+    fn author_is_agent_empty_policy_blocks_everyone() {
+        let c = AutoMergeCriteria {
+            recognised_agent_logins: vec![],
+            recognised_agent_prefixes: vec![],
+            ..AutoMergeCriteria::default()
+        };
+        assert!(!author_is_agent("claude-code", &c));
+        assert!(!author_is_agent("root", &c));
+        assert!(!author_is_agent("adf-fleet", &c));
+    }
+
+    #[test]
+    fn author_is_agent_empty_prefix_entry_matches_nothing() {
+        // An empty prefix string must not silently disable the author gate.
+        let c = AutoMergeCriteria {
+            recognised_agent_logins: vec![],
+            recognised_agent_prefixes: vec!["".to_string()],
+            ..AutoMergeCriteria::default()
+        };
+        assert!(!author_is_agent("alex", &c));
+        assert!(!author_is_agent("claude-code", &c));
     }
 
     #[test]
@@ -401,6 +489,8 @@ mod tests {
         assert_eq!(c.max_diff_loc, 10_000);
         assert!(c.require_agent_author);
         assert_eq!(c.max_remediation_attempts, 3);
+        assert_eq!(c.recognised_agent_logins, vec!["claude-code", "root"]);
+        assert_eq!(c.recognised_agent_prefixes, vec!["adf-"]);
     }
 
     #[test]
