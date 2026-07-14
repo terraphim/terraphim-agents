@@ -642,21 +642,20 @@ action:: opencode -m {{ model }} -p "{{ prompt }}"
         assert_eq!(d.matched_concept, "decision_tier");
         assert_eq!(d.priority, 65);
 
-        // Planning tier exposes opencode/gpt-5.5 route
-        let pt = router
+        // No route uses the opencode CLI (Gitea terraphim-ai#3111): opencode
+        // exceeds the hardcoded 15s probe timeout (~28s actual on bigbox), so
+        // every opencode-routed provider was permanently circuit-broken.
+        // Regression guard: opencode routes must not return.
+        let opencode = router
             .all_routes()
             .into_iter()
             .filter(|r| {
                 r.action
                     .as_deref()
-                    .is_some_and(|a| a.contains("opencode/gpt-5.5"))
-                    || r.model == "opencode/gpt-5.5"
+                    .is_some_and(|a| a.contains("/home/alex/.bun/bin/opencode"))
             })
             .count();
-        assert!(
-            pt >= 1,
-            "expected at least one route with opencode/gpt-5.5 across all tiers"
-        );
+        assert_eq!(opencode, 0, "expected no opencode action templates");
 
         // Implementation tier exposes MiniMax-M2.7-highspeed route
         let m27 = router
