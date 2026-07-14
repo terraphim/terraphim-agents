@@ -1323,6 +1323,7 @@ pub const ALLOWED_PROVIDER_PREFIXES: &[&str] = &[
     "kimi-for-coding",
     "minimax-coding-plan",
     "openai",
+    "openai-codex",
     "zai-coding-plan",
 ];
 
@@ -2980,7 +2981,18 @@ task = "t"
         assert!(is_allowed_provider("kimi-for-coding/k2p5"));
         assert!(is_allowed_provider("minimax-coding-plan/MiniMax-M2.5"));
         assert!(is_allowed_provider("openai/gpt-5.4"));
+        assert!(is_allowed_provider("openai-codex/gpt-5.5"));
         assert!(is_allowed_provider("zai-coding-plan/glm-4.6"));
+    }
+
+    #[test]
+    fn test_is_allowed_model_openai_codex_forms() {
+        // Gitea terraphim-agents#75: openai-codex (ChatGPT OAuth via pi-rust)
+        // passes the C1 gate in all three accepted forms.
+        assert!(is_allowed_model("openai-codex/gpt-5.5", "openai-codex"));
+        assert!(is_allowed_model("gpt-5.5", "openai-codex"));
+        // The bare model alone without a provider context is still rejected.
+        assert!(!is_allowed_provider("gpt-5.5"));
     }
 
     #[test]
