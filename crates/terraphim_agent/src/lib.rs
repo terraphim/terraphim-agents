@@ -22,7 +22,6 @@ pub mod forgiving;
 // 2026-06-28; source of truth is `crates/terraphim_mcp_search` in the
 // `terraphim-ai` workspace, published as `terraphim_mcp_search v0.1.0` to the
 // terraphim registry. Use `terraphim_mcp_search::McpToolIndex` directly.
-pub use terraphim_mcp_search::McpToolIndex;
 
 #[cfg(feature = "repl")]
 pub mod repl;
