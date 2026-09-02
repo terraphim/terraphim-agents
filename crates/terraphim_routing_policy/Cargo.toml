@@ -1,0 +1,27 @@
+[package]
+name = "terraphim_routing_policy"
+version = "0.1.0"
+edition.workspace = true
+authors = ["Terraphim Team <team@terraphim.ai>"]
+description = "Telemetry-aware model routing policy: the shared scoring formula and its data model"
+documentation = "https://terraphim.ai"
+homepage = "https://terraphim.ai"
+repository = "https://github.com/terraphim/terraphim-ai"
+keywords = ["ai", "routing", "policy", "telemetry", "llm"]
+license = "Apache-2.0"
+readme = "README.md"
+
+[features]
+default = []
+# The Persistable impl for TelemetrySummary. Off by default so a consumer that
+# only needs the formula does not pull an storage stack in with it.
+persistence = ["dep:terraphim_persistence", "dep:async-trait"]
+
+[dependencies]
+chrono = { workspace = true }
+serde = { workspace = true }
+async-trait = { workspace = true, optional = true }
+terraphim_persistence = { version = "=1.20.2", registry = "terraphim", optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
